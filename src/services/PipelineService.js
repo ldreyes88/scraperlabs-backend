@@ -806,7 +806,8 @@ class PipelineService {
       name: searchTerms,
       price: toSafeNumber(state.input?.price || state.input?.currentPrice || 0),
       brand: state.input?.brand || '',
-      category: state.input?.category || ''
+      category: state.input?.category || '',
+      model: state.input?.model || state.input?.modelName || ''
     };
 
     // Scraping en paralelo para todos los comercios seleccionados

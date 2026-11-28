@@ -43,6 +43,10 @@ function extractAttributes(text = '') {
   const inchMatch = norm.match(/(\d+)\s*(pulgadas|pulgada|pulg)\b/);
   if (inchMatch) attributes.inches = `${inchMatch[1]}`;
 
+  // Capacidad / Peso en Kilos (Lavadoras / Secadoras / Línea Blanca)
+  const weightMatch = norm.match(/(\d+)\s*(kilos|kilo|kg)\b/);
+  if (weightMatch) attributes.weight = `${weightMatch[1]}kg`;
+
   // Potencia (Watts / W)
   const wattMatch = norm.match(/(\d+)\s*(watts|watt|w)\b/);
   if (wattMatch) attributes.watts = `${wattMatch[1]}w`;
@@ -50,7 +54,7 @@ function extractAttributes(text = '') {
   // Identificadores alfanuméricos de modelo (ej. VT40SPM, ERTS17G2HKS, S24, A16, etc.)
   // Excluimos explícitamente tokens de almacenamiento (como 512gb, 128gb, 1tb) y volumen (173l)
   const modelTokens = norm.split(' ').filter(token => {
-    if (/^\d+(gb|tb|l|lt|lts|w|watts|pulg|pulgadas)$/.test(token)) {
+    if (/^\d+(gb|tb|l|lt|lts|w|watts|pulg|pulgadas|kg|kilos|k)$/.test(token)) {
       return false;
     }
     // Al menos 3 caracteres, contiene dígitos y letras
@@ -223,20 +227,43 @@ function calculateHomologyScore(base = {}, candidate = {}) {
     }
   }
 
+  // Capacidad de Carga / Kilos (Lavadoras / Secadoras)
+  if (baseAttrs.weight && candAttrs.weight) {
+    if (baseAttrs.weight === candAttrs.weight) {
+      score += 25;
+      reasons.push(`Capacidad idéntica: ${baseAttrs.weight}`);
+    } else {
+      score -= 35;
+      reasons.push(`Capacidad no coincide: base=${baseAttrs.weight} vs cand=${candAttrs.weight}`);
+    }
+  }
+
   // Modelo alfanumérico coincidente (o contenido, ej. "bu8000" dentro de "un55bu8000", o serie numérica compartida ej. 8000)
-  if (baseAttrs.models && candAttrs.models) {
-    const commonModels = baseAttrs.models.filter(m => 
-      candAttrs.models.some(cm => {
+  const baseModels = [...(baseAttrs.models || [])];
+  if (base.model) {
+    const cleanBaseModel = cleanString(base.model);
+    if (cleanBaseModel && !baseModels.includes(cleanBaseModel)) {
+      baseModels.push(cleanBaseModel);
+    }
+  }
+
+  if (baseModels.length > 0) {
+    const candModels = [...(candAttrs.models || [])];
+    const matchFound = baseModels.some(m => {
+      // 1. Está presente literalmente en el título del candidato
+      if (candNorm.includes(m)) return true;
+      // 2. Coincide con algún token de modelo del candidato
+      return candModels.some(cm => {
         if (cm === m || cm.includes(m) || m.includes(cm)) return true;
-        // Comparación de series numéricas de al menos 3 o 4 dígitos (ej. "8000" en "55u8000h" y "bu8000")
         const numM = m.match(/\d{3,}/);
         const numCm = cm.match(/\d{3,}/);
         return numM && numCm && numM[0] === numCm[0];
-      })
-    );
-    if (commonModels.length > 0) {
+      });
+    });
+
+    if (matchFound) {
       score += 35;
-      reasons.push(`Modelo o serie coincidente: ${commonModels.join(', ')}`);
+      reasons.push(`Modelo o serie coincidente: ${baseModels.join(', ')}`);
     }
   }
 
