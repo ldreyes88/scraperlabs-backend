@@ -86,3 +86,21 @@ ARQUITECTURA DE AGENTES CONVERSACIONALES Y BOTS MULTI-TENANT (OFERTY & SCRAPERLA
           │
           └──> DynamoDB (ScraperLab-Bots, ScraperLab-BotKnowledge, ScraperLab-ChatSessions)
 
+================================================================================
+PLATAFORMA CENTRALIZADA DE ANALÍTICA MULTI-TENANT & CONTROL DINÁMICO DE MÓDULOS
+================================================================================
+
+[Frontends del Ecosistema: scraperlabs-web / oferty-web / influenty-web]
+          │
+          ├──> POST /api/analytics/track (X-Site-Id: 'scraperlabs' | 'oferty' | 'influenty')
+          │     ├── Deduplicación en memoria de IPs y VisitorIds (TTL 48h)
+          │     └── DynamoDB Atómico: AGG#<siteId>#MONTH#YYYY-MM & AGG#<siteId>#DAY#YYYY-MM-DD
+          │
+          ├──> GET /api/analytics/dashboard?siteId=<id>
+          │     └── Dashboard ultra-rápido en memoria (< 15ms)
+          │
+          └──> GET /api/auth/me (Control Dinámico de Módulos RBAC/PBAC)
+                ├── Clientes Empresariales: allowedModules definidos por Admin
+                └── Frontend Sidebar: Renderizado adaptativo y aislamiento total de datos por tenant
+
+

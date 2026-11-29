@@ -70,6 +70,7 @@ class ClientService {
         clientName: clientData.clientName,
         clientType: clientData.clientType,
         allowedUsers: clientData.allowedUsers || [],
+        allowedModules: Array.isArray(clientData.allowedModules) ? clientData.allowedModules : [],
         dataSource: clientData.dataSource || {},
         outputConfig: clientData.outputConfig || {},
         scheduleConfig: clientData.scheduleConfig || { enabled: false },

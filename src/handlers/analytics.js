@@ -1,0 +1,51 @@
+const AnalyticsService = require('../services/AnalyticsService');
+
+// POST /api/analytics/track (Endpoint universal de telemetría multi-tenant)
+exports.trackEvent = async (req, res, next) => {
+  try {
+    const siteId = req.headers['x-site-id'] || req.body?.siteId || 'scraperlabs';
+    const ip = (req.headers['x-forwarded-for'] || req.ip || '').toString().split(',')[0].trim();
+    const userAgent = req.headers['user-agent'] || '';
+    const referrer = req.headers['referer'] || req.headers['referrer'] || '';
+
+    const { eventType = 'page_view', page = '/', visitorId, searchQuery, metadata } = req.body || {};
+
+    const result = await AnalyticsService.trackEvent({
+      siteId,
+      eventType,
+      page,
+      visitorId,
+      ip,
+      referrer,
+      userAgent,
+      searchQuery,
+      metadata
+    });
+
+    return res.status(200).json(result);
+  } catch (error) {
+    // Si falla telemetría no rompemos la navegación del cliente
+    console.error('[AnalyticsHandler] trackEvent error:', error.message);
+    return res.status(200).json({ ok: false, error: 'track_skipped' });
+  }
+};
+
+// GET /api/analytics/dashboard (Dashboard optimizado estilo Oferty con selector de sitio)
+exports.getDashboardSummary = async (req, res, next) => {
+  try {
+    const { from, to, limit, siteId } = req.query;
+    const summary = await AnalyticsService.getDashboardSummary({
+      siteId: siteId || 'scraperlabs',
+      from,
+      to,
+      limit: limit ? parseInt(limit, 10) : undefined,
+      tenant: req.tenant
+    });
+
+    res.set('Cache-Control', 'public, max-age=120, s-maxage=180');
+    return res.json(summary);
+  } catch (error) {
+    next(error);
+  }
+};
+

@@ -21,6 +21,7 @@ const chatHandler = require('./src/handlers/chat');
 const whatsappHandler = require('./src/handlers/whatsapp');
 const aiEnrichHandler = require('./src/handlers/ai-enrich');
 const agentTasksHandler = require('./src/handlers/agentTasks');
+const analyticsHandler = require('./src/handlers/analytics');
 
 const app = express();
 
@@ -197,6 +198,10 @@ app.get('/api/process/stats', verifyAuth, requireRole(['admin', 'api_user']), pr
 app.get('/api/process/health-report', verifyAuth, requireRole(['admin']), processHandler.getHealthReport);
 app.get('/api/process/stats/domain/:domainId', verifyAuth, requireRole(['admin', 'api_user']), processHandler.getDomainStats);
 app.delete('/api/process/:logId', verifyAuth, requireRole(['admin']), processHandler.deleteLog);
+
+// 📊 Analytics & Metricas consolidadas (Dashboard optimizado estilo Oferty)
+app.post('/api/analytics/track', analyticsHandler.trackEvent);
+app.get('/api/analytics/dashboard', verifyAuth, analyticsHandler.getDashboardSummary);
 
 // Error handler
 app.use(errorHandler);

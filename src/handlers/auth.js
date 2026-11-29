@@ -205,9 +205,54 @@ const me = async (req, res) => {
 
     const user = await userService.getUserById(userId);
 
+    // Calcular módulos dinámicos autorizados según rol y asignación empresarial
+    const ClientRepository = require('../repositories/ClientRepository');
+    let authorizedModules = [];
+
+    if (user.role === 'admin') {
+      // Admins tienen acceso a todos los módulos
+      authorizedModules = [
+        'analytics',
+        'health',
+        'bots',
+        'leads',
+        'backlog',
+        'consultar',
+        'pipelines',
+        'nodes',
+        'process',
+        'domains',
+        'providers',
+        'users',
+        'api_keys',
+        'wiki'
+      ];
+    } else {
+      // Para usuarios empresariales, consolidar los módulos de sus clientes asignados
+      const userClients = await ClientRepository.getClientsByUser(user.email);
+      const modulesSet = new Set();
+
+      userClients.forEach(c => {
+        if (Array.isArray(c.allowedModules) && c.allowedModules.length > 0) {
+          c.allowedModules.forEach(m => modulesSet.add(m));
+        } else {
+          // Si no tiene lista específica pero tiene acceso empresarial, dar módulos por defecto
+          ['analytics', 'consultar', 'pipelines', 'nodes', 'bots', 'leads', 'process'].forEach(m => modulesSet.add(m));
+        }
+      });
+
+      // Módulos personalizados a nivel de usuario si existen
+      if (Array.isArray(user.customModules)) {
+        user.customModules.forEach(m => modulesSet.add(m));
+      }
+
+      authorizedModules = Array.from(modulesSet);
+    }
+
     res.json({
       user: {
         ...user,
+        authorizedModules,
         tokenInfo: {
           userId: req.user.userId,
           email: req.user.email,

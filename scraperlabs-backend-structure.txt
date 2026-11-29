@@ -3,6 +3,7 @@ scraperlab-backend/
 │   ├── config/
 │   │   └── database.js                 (Configuración DynamoDB: Providers, Domains, Pipelines, Nodes, etc.)
 │   ├── handlers/
+│   │   ├── analytics.js                (Telemetría /track y dashboard de analítica multi-tenant)
 │   │   ├── bots.js                     (CRUD de bots, entrenamiento de conocimiento y config pública)
 │   │   ├── chat.js                     (Endpoints conversacionales, captura de leads y sesiones)
 │   │   ├── whatsapp.js                 (Webhooks verificación/recepción de WhatsApp Cloud API y envío manual)
@@ -17,6 +18,7 @@ scraperlab-backend/
 │   │   ├── scheduler.js                (Manejador de triggers automáticos por cron)
 │   │   └── process.js                  (Logs y estadísticas de ejecuciones)
 │   ├── services/
+│   │   ├── AnalyticsService.js         (Motor de analítica multi-tenant, deduplicación y agregación atómica)
 │   │   ├── AgentOrchestratorService.js (Orquestador multi-agente: Router, RAG, Lead Qualifier, Handoff)
 │   │   ├── WhatsAppService.js          (Servicio de integración WhatsApp Cloud API de Meta multi-empresa)
 │   │   ├── BotTrainingService.js       (Pipeline de ingesta de URLs, limpieza y extracción semántica)
