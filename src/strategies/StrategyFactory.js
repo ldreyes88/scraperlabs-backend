@@ -34,6 +34,12 @@ class StrategyFactory {
         const ScraperLabsApiStrategy = require('./ScraperLabsApiStrategy');
         return new ScraperLabsApiStrategy();
       }
+      case 'residential-node':
+      case 'residential':
+      case 'windows-node': {
+        const ResidentialNodeStrategy = require('./ResidentialNodeStrategy');
+        return new ResidentialNodeStrategy();
+      }
       default:
         throw new Error(`Proveedor no soportado: ${providerId}`);
     }
