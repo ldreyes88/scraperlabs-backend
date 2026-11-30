@@ -202,6 +202,7 @@ app.delete('/api/process/:logId', verifyAuth, requireRole(['admin']), processHan
 // 📊 Analytics & Metricas consolidadas (Dashboard optimizado estilo Oferty)
 app.post('/api/analytics/track', analyticsHandler.trackEvent);
 app.get('/api/analytics/dashboard', verifyAuth, analyticsHandler.getDashboardSummary);
+app.get('/api/analytics/summary', verifyAuth, analyticsHandler.getDailySummary);
 
 // Error handler
 app.use(errorHandler);

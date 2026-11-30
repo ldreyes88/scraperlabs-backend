@@ -49,3 +49,21 @@ exports.getDashboardSummary = async (req, res, next) => {
   }
 };
 
+// GET /api/analytics/summary (Métricas filtradas por día/rango para /admin/analytics)
+exports.getDailySummary = async (req, res, next) => {
+  try {
+    const { from, to, siteId } = req.query;
+    const summary = await AnalyticsService.getDailyAnalyticsSummary({
+      siteId: siteId || 'scraperlabs',
+      from,
+      to
+    });
+
+    res.set('Cache-Control', 'public, max-age=60, s-maxage=120');
+    return res.json(summary);
+  } catch (error) {
+    next(error);
+  }
+};
+
+
