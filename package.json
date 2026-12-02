@@ -16,7 +16,8 @@
     "remove": "serverless remove",
     "init:providers": "node scripts/initProviders.js",
     "init:pipelines": "node scripts/createPipelinesTable.js",
-    "init:nodes": "node scripts/createNodesTable.js"
+    "init:nodes": "node scripts/createNodesTable.js",
+    "init:agent-tasks": "node scripts/createAgentTasksTable.js"
   },
   "keywords": [],
   "author": "",

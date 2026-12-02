@@ -4,6 +4,11 @@ frameworkVersion: '3'
 
 useDotenv: true
 
+package:
+  patterns:
+    - '!agent-node/**'
+    - '!data/**'
+
 provider:
   name: aws
   runtime: nodejs22.x
@@ -30,6 +35,7 @@ provider:
     BOT_KNOWLEDGE_TABLE_NAME: ScraperLab-BotKnowledge
     CHAT_SESSIONS_TABLE_NAME: ScraperLab-ChatSessions
     CARIBE_PARTES_PRODUCTS_TABLE_NAME: ScraperLab-Products-CaribePartes
+    AGENT_TASKS_TABLE_NAME: ScraperLab-AgentTasks
     NODE_ENV: ${self:custom.stages.${self:provider.stage}.nodeEnv, 'production'}
     STAGE: ${self:provider.stage}
     
@@ -49,9 +55,10 @@ provider:
     COGNITO_DOMAIN: ${env:COGNITO_DOMAIN, ''}
     COGNITO_REGION: ${env:COGNITO_REGION, ''}
 
-    # Variables conexión con Oferty Backend
+    # Variables conexión con Oferty Backend y Nodo Residencial Antigravity
     OFERTY_INTERNAL_API_URL: ${env:OFERTY_INTERNAL_API_URL, ''}
     OFERTY_INTERNAL_API_KEY: ${env:OFERTY_INTERNAL_API_KEY, ''}
+    SCRAPERLAB_API_KEY: ${env:SCRAPERLAB_API_KEY, ''}
     GEMINI_API_KEY: ${env:GEMINI_API_KEY, ''}
     TELEGRAM_NOTICE_TOKEN: ${env:TELEGRAM_NOTICE_TOKEN, ''}
     TELEGRAM_NOTICE_CHAT_ID: ${env:TELEGRAM_NOTICE_CHAT_ID, ''}
@@ -103,6 +110,8 @@ provider:
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.CHAT_SESSIONS_TABLE_NAME}/index/*
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.CARIBE_PARTES_PRODUCTS_TABLE_NAME}
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.CARIBE_PARTES_PRODUCTS_TABLE_NAME}/index/*
+      - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.AGENT_TASKS_TABLE_NAME}
+      - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.AGENT_TASKS_TABLE_NAME}/index/*
 
 functions:
   api:

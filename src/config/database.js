@@ -29,7 +29,8 @@ const TABLES = {
   BOT_KNOWLEDGE: process.env.BOT_KNOWLEDGE_TABLE_NAME || 'ScraperLab-BotKnowledge',
   CHAT_SESSIONS: process.env.CHAT_SESSIONS_TABLE_NAME || 'ScraperLab-ChatSessions',
   CARIBE_PARTES_PRODUCTS: process.env.CARIBE_PARTES_PRODUCTS_TABLE_NAME || 'ScraperLab-Products-CaribePartes',
-  OFERTY_USERS: process.env.OFERTY_USERS_TABLE_NAME || 'Oferty-Users'
+  OFERTY_USERS: process.env.OFERTY_USERS_TABLE_NAME || 'Oferty-Users',
+  AGENT_TASKS: process.env.AGENT_TASKS_TABLE_NAME || 'ScraperLab-AgentTasks'
 };
 
 module.exports = { dynamoDB, TABLES };

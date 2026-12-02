@@ -51,7 +51,7 @@ const corsOptions = {
     }
   },
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Api-Key'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Api-Key', 'X-Site-Id'],
   credentials: true,
   optionsSuccessStatus: 200
 };
@@ -161,12 +161,19 @@ app.put('/api/chat/sessions/:sessionId/takeover', verifyAuth, chatHandler.setTak
 app.post('/api/chat/sessions/:sessionId/agent-message', verifyAuth, chatHandler.sendAgentMessage);
 app.get('/api/bots/:botId/public', botsHandler.getPublicBotConfig);
 
-// 🚀 Agent Backlog & Orchestration endpoints (Oferty / Influenty / ScraperLabs)
+// 🚀 Agent Backlog & Residential Antigravity Node endpoints (Oferty / Influenty / ScraperLabs)
+app.get('/api/agent-tasks/node/status', verifyAuth, agentTasksHandler.getNodeStatus);
+app.post('/api/agent-tasks/node/heartbeat', verifyAuth, agentTasksHandler.nodeHeartbeat);
+app.get('/api/agent-tasks/node/next', verifyAuth, agentTasksHandler.getNextQueuedTask);
 app.get('/api/agent-tasks', verifyAuth, agentTasksHandler.getAllTasks);
 app.get('/api/agent-tasks/:taskId', verifyAuth, agentTasksHandler.getTaskById);
 app.post('/api/agent-tasks', verifyAuth, agentTasksHandler.createTask);
 app.put('/api/agent-tasks/:taskId', verifyAuth, agentTasksHandler.updateTask);
 app.post('/api/agent-tasks/:taskId/advance', verifyAuth, agentTasksHandler.advanceTaskStage);
+app.post('/api/agent-tasks/:taskId/queue', verifyAuth, agentTasksHandler.queueTaskExecution);
+app.post('/api/agent-tasks/:taskId/claim', verifyAuth, agentTasksHandler.claimTask);
+app.post('/api/agent-tasks/:taskId/log', verifyAuth, agentTasksHandler.appendTaskLog);
+app.post('/api/agent-tasks/:taskId/report', verifyAuth, agentTasksHandler.reportTaskResult);
 app.delete('/api/agent-tasks/:taskId', verifyAuth, agentTasksHandler.deleteTask);
 
 // 📱 WhatsApp Cloud API Webhooks & Mensajería
@@ -203,6 +210,7 @@ app.delete('/api/process/:logId', verifyAuth, requireRole(['admin']), processHan
 app.post('/api/analytics/track', analyticsHandler.trackEvent);
 app.get('/api/analytics/dashboard', verifyAuth, analyticsHandler.getDashboardSummary);
 app.get('/api/analytics/summary', verifyAuth, analyticsHandler.getDailySummary);
+app.get('/api/analytics/growth', verifyAuth, analyticsHandler.getGrowth);
 
 // Error handler
 app.use(errorHandler);
@@ -217,11 +225,15 @@ app.use((req, res) => {
 });
 
 if (require.main === module) {
-const port = process.env.PORT || 3000;
-app.listen(port, () => {
-  console.log(`🚀 Servidor local de ScraperLab corriendo en http://localhost:${port}`);
-});
-  }
+  const port = process.env.PORT || 3000;
+  app.listen(port, (err) => {
+    if (err) {
+      console.error(`❌ Error al iniciar el servidor en el puerto ${port}:`, err.message);
+      process.exit(1);
+    }
+    console.log(`🚀 Servidor local de ScraperLab corriendo en http://localhost:${port}`);
+  });
+}
 
 module.exports = app;
 // Trigger restart - hunter updated

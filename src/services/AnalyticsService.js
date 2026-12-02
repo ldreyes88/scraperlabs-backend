@@ -1,5 +1,5 @@
 const { dynamoDB, TABLES } = require('../config/database');
-const { GetCommand, PutCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
+const { GetCommand, PutCommand, UpdateCommand, ScanCommand } = require('@aws-sdk/lib-dynamodb');
 const ProcessRepository = require('../repositories/ProcessRepository');
 const DomainConfigService = require('./DomainConfigService');
 
@@ -11,34 +11,194 @@ const DASHBOARD_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutos
 const seenVisitorsMemory = new Set();
 const seenIPsMemory = new Set();
 
-function dayKey(ts = Date.now()) {
-  const d = new Date(ts);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+const VALID_MARKETPLACES = new Set([
+  'exito',
+  'alkosto',
+  'ktronix',
+  'falabella',
+  'mercadolibre',
+  'amazon',
+  'olimpica',
+  'jumbo',
+  'alkomprar'
+]);
+
+const INTERNAL_HOSTS_BY_SITE = {
+  oferty: ['oferty.com.co', 'oferty.co', 'localhost', '127.0.0.1'],
+  scraperlabs: ['scraperlabs.com.co', 'scraperlab.com.co', 'localhost', '127.0.0.1'],
+  influenty: ['influenty.com.co', 'influenty.co', 'localhost', '127.0.0.1']
+};
+
+function dayKey(ts = Date.now(), timeZone = 'America/Bogota') {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    });
+    return fmt.format(new Date(ts));
+  } catch {
+    const d = new Date(ts);
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(d.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+}
+
+function isValidDayString(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
+}
+
+function slugify(str = '') {
+  return String(str)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+function normalizeSearchTerm(str = '') {
+  return String(str)
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 80)
+    .replace(/[^\p{L}\p{N}\s#:/._-]/gu, '');
+}
+
+function isInternalHost(h = '', siteId = 'oferty') {
+  const host = String(h).toLowerCase();
+  if (!host) return false;
+  const list = INTERNAL_HOSTS_BY_SITE[siteId] || ['localhost', '127.0.0.1'];
+  return list.some(dom => host.includes(dom));
+}
+
+function directLabelForSite(siteId = 'oferty') {
+  if (siteId === 'oferty') return 'oferty.com.co (directo)';
+  if (siteId === 'scraperlabs') return 'scraperlabs.com.co (directo)';
+  return `${siteId} (directo)`;
+}
+
+function extractCleanHost(rawReferrer = '') {
+  const trimmed = String(rawReferrer || '').trim();
+  if (!trimmed) return '';
+  try {
+    const refUrl = trimmed.startsWith('http://') || trimmed.startsWith('https://')
+      ? trimmed
+      : `https://${trimmed}`;
+    return new URL(refUrl).host.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+function normalizeOrigin({ siteId = 'oferty', referrer = '', utm = {}, userAgent = '', clickIds = {} } = {}) {
+  const directLabel = directLabelForSite(siteId);
+  const mapHost = (h = '') => {
+    const host = String(h).toLowerCase();
+    if (!host) return '';
+    if (isInternalHost(host, siteId)) return directLabel;
+    const core = host.replace(/^(l\.|lm\.|m\.|www\.)/, '');
+    if (core.includes('instagram.com')) return 'instagram';
+    if (core.includes('facebook.com')) return 'facebook';
+    if (core === 't.co' || core.includes('x.com') || core.includes('twitter.com')) return 'x';
+    if (core.includes('lnkd.in') || core.includes('linkedin.com')) return 'linkedin';
+    if (core.includes('whatsapp.com')) return 'whatsapp';
+    if (core.includes('google.')) return 'google';
+    if (core.includes('chatgpt.com')) return 'chatgpt.com';
+    return core;
+  };
+
+  if (utm?.source) {
+    const src = String(utm.source).trim().toLowerCase();
+    if (src === 'ig') return 'instagram';
+    if (src === 'fb') return 'facebook';
+    return src;
+  }
+
+  if (clickIds?.fbclid) {
+    return /instagram/i.test(userAgent) ? 'instagram' : 'facebook';
+  }
+  if (clickIds?.gclid) return 'google-ads';
+
+  if (referrer) {
+    const host = extractCleanHost(referrer);
+    if (host && !isInternalHost(host, siteId)) {
+      const o = mapHost(host);
+      if (o) return o;
+    }
+  }
+
+  return directLabel;
+}
+
+async function scanSiteDayRange(siteId, fromDay, toDay) {
+  const items = [];
+  let lastKey;
+  do {
+    const res = await dynamoDB.send(
+      new ScanCommand({
+        TableName: TABLES.USERS,
+        FilterExpression: 'siteId = :sid AND aggDay BETWEEN :from AND :to',
+        ExpressionAttributeValues: {
+          ':sid': siteId,
+          ':from': fromDay,
+          ':to': toDay
+        },
+        ExclusiveStartKey: lastKey
+      })
+    );
+    items.push(...(res.Items || []));
+    lastKey = res.LastEvaluatedKey;
+  } while (lastKey);
+  return items;
 }
 
 class AnalyticsService {
   /**
-   * Registra un evento de telemetría multi-tenant (vistas, visitantes, clics, búsquedas)
+   * Registra un evento de telemetría multi-tenant completo (SaaS + E-commerce / Hunter AI / Gift Advisor)
    */
-  static async trackEvent({ siteId = 'scraperlabs', eventType, page, visitorId, ip, referrer, userAgent, searchQuery, metadata = {} }) {
+  static async trackEvent({
+    siteId = 'scraperlabs',
+    eventType = 'page_view',
+    page = '/',
+    visitorId = '',
+    ip = '',
+    referrer = '',
+    userAgent = '',
+    searchQuery = '',
+    productId = '',
+    productName = '',
+    utm = {},
+    clickIds = {},
+    marketplaces = [],
+    marketplace = '',
+    isGift = false,
+    ruleApplied = '',
+    latencyMs = 0,
+    productPrice = 0,
+    recipient = '',
+    budgetCOP = 0
+  }) {
     const cleanSite = (siteId || 'scraperlabs').toLowerCase().trim();
     const now = Date.now();
     const day = dayKey(now);
     const month = day.slice(0, 7); // YYYY-MM
     const ttl48h = Math.floor(now / 1000) + (48 * 60 * 60);
-    const ttl90d = Math.floor(now / 1000) + (90 * 24 * 60 * 60);
+    const ttl180d = Math.floor(now / 1000) + (180 * 24 * 60 * 60); // 6 meses (180 días) de detalle diario
 
-    // Limpieza de memoria
     if (seenVisitorsMemory.size > 10000) seenVisitorsMemory.clear();
     if (seenIPsMemory.size > 10000) seenIPsMemory.clear();
 
     let isNewVisitor = false;
     let isNewIP = false;
 
-    // Deduplicación de visitante por día y sitio
+    // Deduplicación de visitante por día y sitio (TTL 48h)
     if (visitorId) {
       const vKey = `${cleanSite}#${day}#${visitorId}`;
       if (!seenVisitorsMemory.has(vKey)) {
@@ -65,7 +225,7 @@ class AnalyticsService {
       }
     }
 
-    // Deduplicación de IP por día y sitio
+    // Deduplicación de IP por día y sitio (TTL 48h)
     if (ip) {
       const ipKey = `${cleanSite}#${day}#${ip}`;
       if (!seenIPsMemory.has(ipKey)) {
@@ -92,73 +252,70 @@ class AnalyticsService {
       }
     }
 
-    // 1) Actualización atómica del consolidado mensual
+    const safePage = typeof page === 'string' && page.trim() ? page.trim() : '/';
+    const isPv = eventType === 'page_view';
+    const isProdView = eventType === 'product_view';
+    const isLiveStart = eventType === 'live_search_start';
+    const isLiveComplete = eventType === 'live_search_complete';
+    const isOutbound = eventType === 'outbound_click' || eventType === 'gift_recommendation_click';
+    const isSearch = eventType === 'search' || eventType === 'query' || isLiveStart;
+    const isGiftStart = eventType === 'gift_advisor_start';
+    const isGiftBudget = eventType === 'gift_budget_captured';
+    const isGiftClick = eventType === 'gift_recommendation_click';
+
+    const isDemo = eventType === 'demo_click' || safePage === '/demo';
+    const isServ = eventType === 'services_view' || safePage === '/servicios' || safePage === '/productos';
+    const isBlog = eventType === 'blog_view' || safePage.startsWith('/blog');
+    const isFaq = eventType === 'faq_click';
+    const isChat = eventType === 'scrapy_chat_open';
+    const isVerMas = eventType === 'click_ver_mas';
+
+    const safeLatency = isLiveComplete && Number(latencyMs) > 0 ? Math.round(Number(latencyMs)) : 0;
+    const safePrice = isOutbound && Number(productPrice) > 0 ? Math.round(Number(productPrice)) : 0;
+    const safeBudget = isGiftBudget && Number(budgetCOP) > 0 ? Math.round(Number(budgetCOP)) : 0;
+
+    const counters = {
+      ':pv': isPv ? 1 : 0,
+      ':prv': isProdView ? 1 : 0,
+      ':out': isOutbound ? 1 : 0,
+      ':sch': isSearch ? 1 : 0,
+      ':ls': isLiveStart ? 1 : 0,
+      ':lsc': isLiveComplete ? 1 : 0,
+      ':gs': (isLiveStart && isGift) || isGiftStart ? 1 : 0,
+      ':lat': safeLatency,
+      ':gmv': safePrice,
+      ':gas': isGiftStart ? 1 : 0,
+      ':gbc': safeBudget > 0 ? 1 : 0,
+      ':tgb': safeBudget,
+      ':grc': isGiftClick ? 1 : 0,
+      ':uv': isNewVisitor ? 1 : 0,
+      ':uip': isNewIP ? 1 : 0,
+      ':ev': 1,
+      ':dm': isDemo ? 1 : 0,
+      ':sv': isServ ? 1 : 0,
+      ':bv': isBlog ? 1 : 0,
+      ':fq': isFaq ? 1 : 0,
+      ':ch': isChat ? 1 : 0,
+      ':vm': isVerMas ? 1 : 0
+    };
+
+    const addCountersExpr =
+      'ADD pageViews :pv, productViews :prv, outboundClicks :out, searches :sch, liveSearches :ls, liveSearchCompleted :lsc, giftSearches :gs, totalLatencyMs :lat, outboundGMV :gmv, giftAdvisorStarts :gas, giftBudgetCount :gbc, totalGiftBudget :tgb, giftRecommendationClicks :grc, uniqueVisitors :uv, uniqueIPs :uip, eventsCount :ev, demoClicks :dm, servicesViews :sv, blogViews :bv, faqClicks :fq, chatOpens :ch, verMasClicks :vm';
+
+    // 1) Actualización atómica diaria (TTL 180 días = 6 meses)
     try {
-      const isPv = eventType === 'page_view';
-      const isDemo = eventType === 'demo_click' || page === '/demo';
-      const isServ = eventType === 'services_view' || page === '/servicios' || page === '/productos';
-      const isBlog = eventType === 'blog_view' || page.startsWith('/blog');
-      const isFaq = eventType === 'faq_click';
-      const isChat = eventType === 'scrapy_chat_open';
-      const isVerMas = eventType === 'click_ver_mas';
-
-      await dynamoDB.send(
-        new UpdateCommand({
-          TableName: TABLES.USERS,
-          Key: { userId: `AGG#${cleanSite}#MONTH#${month}` },
-          UpdateExpression: 'SET aggMonth = :month, siteId = :siteId ADD pageViews :pv, searches :sch, uniqueVisitors :uv, uniqueIPs :uip, eventsCount :ev, demoClicks :dm, servicesViews :sv, blogViews :bv, faqClicks :fq, chatOpens :ch, verMasClicks :vm',
-          ExpressionAttributeValues: {
-            ':month': month,
-            ':siteId': cleanSite,
-            ':pv': isPv ? 1 : 0,
-            ':sch': (eventType === 'search' || eventType === 'query') ? 1 : 0,
-            ':uv': isNewVisitor ? 1 : 0,
-            ':uip': isNewIP ? 1 : 0,
-            ':ev': 1,
-            ':dm': isDemo ? 1 : 0,
-            ':sv': isServ ? 1 : 0,
-            ':bv': isBlog ? 1 : 0,
-            ':fq': isFaq ? 1 : 0,
-            ':ch': isChat ? 1 : 0,
-            ':vm': isVerMas ? 1 : 0
-          }
-        })
-      );
-    } catch (err) {
-      console.warn(`[AnalyticsService] Error actualizando AGG#${cleanSite}#MONTH:`, err.message);
-    }
-
-    // 2) Actualización atómica diaria (con TTL de 90 días)
-    try {
-      const isPv = eventType === 'page_view';
-      const isDemo = eventType === 'demo_click' || page === '/demo';
-      const isServ = eventType === 'services_view' || page === '/servicios' || page === '/productos';
-      const isBlog = eventType === 'blog_view' || page.startsWith('/blog');
-      const isFaq = eventType === 'faq_click';
-      const isChat = eventType === 'scrapy_chat_open';
-      const isVerMas = eventType === 'click_ver_mas';
-
       await dynamoDB.send(
         new UpdateCommand({
           TableName: TABLES.USERS,
           Key: { userId: `AGG#${cleanSite}#DAY#${day}` },
-          UpdateExpression: 'SET aggDay = :day, siteId = :siteId, #ttl = :ttl ADD pageViews :pv, searches :sch, uniqueVisitors :uv, uniqueIPs :uip, eventsCount :ev, demoClicks :dm, servicesViews :sv, blogViews :bv, faqClicks :fq, chatOpens :ch, verMasClicks :vm',
+          UpdateExpression: `SET aggDay = :day, aggKey = :key, siteId = :siteId, #ttl = :ttl ${addCountersExpr}`,
           ExpressionAttributeNames: { '#ttl': 'ttl' },
           ExpressionAttributeValues: {
             ':day': day,
+            ':key': 'TOTALS',
             ':siteId': cleanSite,
-            ':ttl': ttl90d,
-            ':pv': isPv ? 1 : 0,
-            ':sch': (eventType === 'search' || eventType === 'query') ? 1 : 0,
-            ':uv': isNewVisitor ? 1 : 0,
-            ':uip': isNewIP ? 1 : 0,
-            ':ev': 1,
-            ':dm': isDemo ? 1 : 0,
-            ':sv': isServ ? 1 : 0,
-            ':bv': isBlog ? 1 : 0,
-            ':fq': isFaq ? 1 : 0,
-            ':ch': isChat ? 1 : 0,
-            ':vm': isVerMas ? 1 : 0
+            ':ttl': ttl180d,
+            ...counters
           }
         })
       );
@@ -166,27 +323,160 @@ class AnalyticsService {
       console.warn(`[AnalyticsService] Error actualizando AGG#${cleanSite}#DAY:`, err.message);
     }
 
-    // 3) Registro atómico de Páginas Más Vistas por día
-    if (page && page !== '/') {
+    // 2) Actualización atómica mensual PERMANENTE (SIN TTL)
+    try {
+      await dynamoDB.send(
+        new UpdateCommand({
+          TableName: TABLES.USERS,
+          Key: { userId: `AGG#${cleanSite}#MONTH#${month}` },
+          UpdateExpression: `SET aggMonth = :month, aggKey = :key, siteId = :siteId ${addCountersExpr}`,
+          ExpressionAttributeValues: {
+            ':month': month,
+            ':key': 'TOTALS_MONTH',
+            ':siteId': cleanSite,
+            ...counters
+          }
+        })
+      );
+    } catch (err) {
+      console.warn(`[AnalyticsService] Error actualizando AGG#${cleanSite}#MONTH:`, err.message);
+    }
+
+    // 3) Actualización atómica LIFETIME PERMANENTE (SIN TTL)
+    try {
+      await dynamoDB.send(
+        new UpdateCommand({
+          TableName: TABLES.USERS,
+          Key: { userId: `AGG#${cleanSite}#LIFETIME` },
+          UpdateExpression: `SET aggKey = :key, siteId = :siteId, updatedAt = :uAt ${addCountersExpr}`,
+          ExpressionAttributeValues: {
+            ':key': 'LIFETIME',
+            ':siteId': cleanSite,
+            ':uAt': new Date(now).toISOString(),
+            ...counters
+          }
+        })
+      );
+    } catch (err) {
+      console.warn(`[AnalyticsService] Error actualizando AGG#${cleanSite}#LIFETIME:`, err.message);
+    }
+
+    // Helper para dimensiones diarias (TTL 180 días)
+    const updateDim = async (dimKey, entityKey, addField = 'views', addValue = 1, extra = {}) => {
+      const exprNames = { '#ttl': 'ttl', '#f': addField };
+      const exprValues = {
+        ':day': day,
+        ':key': dimKey,
+        ':ekey': entityKey,
+        ':siteId': cleanSite,
+        ':ttl': ttl180d,
+        ':val': addValue
+      };
+      let setExtra = '';
+      if (extra.productName) {
+        setExtra += ', productName = :pname';
+        exprValues[':pname'] = extra.productName;
+      }
+      if (extra.pagePath) {
+        setExtra += ', pagePath = :ppath';
+        exprValues[':ppath'] = extra.pagePath;
+      }
+      let addExtra = '';
+      if (typeof extra.gmv === 'number') {
+        addExtra += ', gmv :gmvVal';
+        exprValues[':gmvVal'] = extra.gmv;
+      }
+
       try {
-        const cleanPageSlug = page.replace(/[^a-zA-Z0-9_\-\/]/g, '').slice(0, 100);
         await dynamoDB.send(
           new UpdateCommand({
             TableName: TABLES.USERS,
-            Key: { userId: `DIM#${cleanSite}#${day}#PAGE#${cleanPageSlug}` },
-            UpdateExpression: 'SET aggDay = :day, siteId = :siteId, pagePath = :path, #ttl = :ttl ADD views :one',
-            ExpressionAttributeNames: { '#ttl': 'ttl' },
-            ExpressionAttributeValues: {
-              ':day': day,
-              ':siteId': cleanSite,
-              ':path': page,
-              ':ttl': ttl90d,
-              ':one': 1
-            }
+            Key: { userId: `DIM#${cleanSite}#DAY#${day}#${dimKey}` },
+            UpdateExpression: `SET aggDay = :day, aggKey = :key, entityKey = :ekey, siteId = :siteId, #ttl = :ttl${setExtra} ADD #f :val${addExtra}`,
+            ExpressionAttributeNames: exprNames,
+            ExpressionAttributeValues: exprValues
           })
         );
-      } catch (e) {
-        // Silencioso
+      } catch (err) {
+        console.warn(`[AnalyticsService] Error actualizando DIM ${dimKey}:`, err.message);
+      }
+    };
+
+    // 4) Por página (solo en page_view)
+    if (isPv && safePage) {
+      const pageKey = `PAGE#${safePage.slice(0, 220)}`;
+      await updateDim(pageKey, pageKey, 'views', 1, { pagePath: safePage.slice(0, 220) });
+    }
+
+    // 5) Por producto (en product_view)
+    if (isProdView && productId) {
+      const prodKey = `PRODUCT#${productId}`;
+      const cleanName = String(productName || '').trim().slice(0, 160);
+      await updateDim(prodKey, prodKey, 'views', 1, cleanName ? { productName: cleanName } : {});
+    }
+
+    // 6) Por referrer externo (host limpio, solo en page_view)
+    if (isPv && referrer) {
+      const host = extractCleanHost(referrer);
+      if (host && !isInternalHost(host, cleanSite)) {
+        const refKey = `REF#${host}`;
+        await updateDim(refKey, refKey, 'views', 1);
+      }
+    }
+
+    // 7) Por canal de tráfico (ORIGIN#, solo en page_view)
+    if (isPv) {
+      const origin = normalizeOrigin({
+        siteId: cleanSite,
+        referrer,
+        utm,
+        userAgent,
+        clickIds
+      });
+      const originKey = `ORIGIN#${origin}`;
+      await updateDim(originKey, originKey, 'views', 1);
+    }
+
+    // 8) Por término de búsqueda
+    if (isSearch && typeof searchQuery === 'string' && searchQuery.trim()) {
+      const term = normalizeSearchTerm(searchQuery);
+      if (term) {
+        const sKey = `SEARCH#${term}`;
+        await updateDim(sKey, sKey, 'views', 1);
+      }
+    }
+
+    // 9) Share of Search por comercio (en live_search_start)
+    if (isLiveStart && Array.isArray(marketplaces) && marketplaces.length > 0) {
+      for (const market of marketplaces) {
+        const cleanMarket = String(market || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (cleanMarket && VALID_MARKETPLACES.has(cleanMarket)) {
+          await updateDim(`SEARCH_MARKET#${cleanMarket}`, cleanMarket, 'searches', 1);
+        }
+      }
+    }
+
+    // 10) Outbound Click & GMV potencial por comercio
+    if (isOutbound && marketplace) {
+      const cleanMarket = String(marketplace || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (cleanMarket && VALID_MARKETPLACES.has(cleanMarket)) {
+        await updateDim(`OUTBOUND_MARKET#${cleanMarket}`, cleanMarket, 'clicks', 1, { gmv: safePrice });
+      }
+    }
+
+    // 11) Reglas del Pipeline Hunter AI
+    if (isLiveComplete && ruleApplied) {
+      const cleanRule = String(ruleApplied).trim().toLowerCase().slice(0, 60);
+      if (cleanRule) {
+        await updateDim(`RULE#${cleanRule}`, cleanRule, 'executions', 1);
+      }
+    }
+
+    // 12) Destinatarios del Asesor de Regalos
+    if (isGiftStart && recipient) {
+      const cleanRec = slugify(String(recipient).trim());
+      if (cleanRec) {
+        await updateDim(`GIFT_RECIPIENT#${cleanRec}`, cleanRec, 'consultations', 1);
       }
     }
 
@@ -194,7 +484,7 @@ class AnalyticsService {
   }
 
   /**
-   * Obtiene resumen analítico multi-tenant optimizado
+   * Obtiene resumen analítico multi-tenant optimizado (Dashboard)
    */
   static async getDashboardSummary(options = {}) {
     const rawSiteId = (options.siteId || 'all').toLowerCase().trim();
@@ -203,7 +493,6 @@ class AnalyticsService {
     const nowTs = Date.now();
     const isDefaultRange = !options.from && !options.to;
 
-    // Verificar caché
     const cached = siteDashboardCache.get(cacheKey);
     if (isDefaultRange && cached && (nowTs - cached.timestamp < DASHBOARD_CACHE_TTL_MS)) {
       return cached.data;
@@ -211,52 +500,67 @@ class AnalyticsService {
 
     const currentDay = dayKey(nowTs);
     const currentMonth = currentDay.slice(0, 7);
-
-    // Lista de tenants que consolidamos
     const siteKeys = siteId === 'all' ? ['scraperlabs', 'oferty', 'influenty'] : [siteId];
 
-    // 1. Obtener agregación mensual directa de DynamoDB en GetItem (< 15ms)
     let totalMonthlyPageViews = 0;
+    let totalMonthlyProductViews = 0;
+    let totalMonthlyOutboundClicks = 0;
+    let totalMonthlyOutboundGMV = 0;
     let totalMonthlyVisitors = 0;
+    let totalMonthlyIPs = 0;
     let totalMonthlySearches = 0;
-    let siteType = 'general'; // 'scraper_hub' | 'ecommerce_marketplace' | 'creator_platform' | 'general'
 
+    let siteType = 'general';
     if (siteId === 'oferty') siteType = 'ecommerce_marketplace';
     else if (siteId === 'scraperlabs') siteType = 'scraper_hub';
     else if (siteId === 'influenty') siteType = 'creator_platform';
 
+    // 1) Totales del mes actual por GetCommand (< 15ms)
     try {
-      const monthPromises = siteKeys.map(async (k) => {
-        try {
-          const res = await dynamoDB.send(
-            new GetCommand({
-              TableName: TABLES.USERS,
-              Key: { userId: `AGG#${k}#MONTH#${currentMonth}` }
-            })
-          );
-          return res.Item || null;
-        } catch {
-          return null;
-        }
-      });
+      const monthResults = await Promise.all(
+        siteKeys.map(async (k) => {
+          try {
+            const res = await dynamoDB.send(
+              new GetCommand({
+                TableName: TABLES.USERS,
+                Key: { userId: `AGG#${k}#MONTH#${currentMonth}` }
+              })
+            );
+            return res.Item || null;
+          } catch {
+            return null;
+          }
+        })
+      );
 
-      const monthResults = await Promise.all(monthPromises);
       monthResults.forEach(item => {
         if (item) {
           totalMonthlyPageViews += (item.pageViews || 0);
-          totalMonthlyVisitors += (item.uniqueVisitors || item.uniqueIPs || 0);
+          totalMonthlyProductViews += (item.productViews || 0);
+          totalMonthlyOutboundClicks += (item.outboundClicks || 0);
+          totalMonthlyOutboundGMV += (item.outboundGMV || 0);
+          totalMonthlyVisitors += (item.uniqueVisitors || 0);
+          totalMonthlyIPs += (item.uniqueIPs || 0);
           totalMonthlySearches += (item.searches || 0) + (item.liveSearches || 0);
         }
       });
     } catch (e) {
-      console.warn(`[AnalyticsService] Falló GetItem AGG mensual:`, e.message);
+      console.warn('[AnalyticsService] Falló GetItem AGG mensual:', e.message);
     }
 
-    // 2. Logs de scraping y dominios (Relevante para ScraperLabs o vista Global)
-    const logs = await ProcessRepository.getRecent(1000);
-    const allDomains = await DomainConfigService.getAllConfigs();
+    const isOferty = siteId === 'oferty';
+    const isScraperLabs = siteId === 'scraperlabs';
 
-    // Tiempos de respuesta y peticiones de backend
+    // 2) Logs de scraping y dominios (solo relevantes cuando NO es estrictamente Oferty)
+    let logs = [];
+    let allDomains = [];
+    if (!isOferty) {
+      [logs, allDomains] = await Promise.all([
+        ProcessRepository.getRecent(1000),
+        DomainConfigService.getAllConfigs()
+      ]);
+    }
+
     const responseTimes = logs
       .map(l => {
         if (typeof l.responseTime === 'number' && l.responseTime > 0) return l.responseTime;
@@ -283,45 +587,41 @@ class AnalyticsService {
     const totalRequests = logs.length;
     const successRate = totalRequests > 0 ? Math.round((successfulRequests / totalRequests) * 100) : 100;
 
-    // 3. Tendencia temporal de los últimos 7 días (GetItems o construcción)
-    const today = new Date();
+    // 3) Tendencia últimos 7 días
     const recentDays = [];
     for (let i = 6; i >= 0; i--) {
-      const d = new Date(today);
-      d.setDate(today.getDate() - i);
-      recentDays.push(dayKey(d.getTime()));
+      recentDays.push(dayKey(nowTs - (i * 24 * 60 * 60 * 1000)));
     }
 
-    // Consultar días en paralelo de DynamoDB para los sitios solicitados (todos en ScraperLab-Users)
-    const dayPromises = recentDays.flatMap(dStr =>
-      siteKeys.map(async (k) => {
-        try {
-          const res = await dynamoDB.send(
-            new GetCommand({
-              TableName: TABLES.USERS,
-              Key: { userId: `AGG#${k}#DAY#${dStr}` }
-            })
-          );
-          return { date: dStr, item: res.Item, site: k };
-        } catch {
-          return { date: dStr, item: null, site: k };
-        }
-      })
+    const dayResults = await Promise.all(
+      recentDays.flatMap(dStr =>
+        siteKeys.map(async (k) => {
+          try {
+            const res = await dynamoDB.send(
+              new GetCommand({
+                TableName: TABLES.USERS,
+                Key: { userId: `AGG#${k}#DAY#${dStr}` }
+              })
+            );
+            return { date: dStr, item: res.Item, site: k };
+          } catch {
+            return { date: dStr, item: null, site: k };
+          }
+        })
+      )
     );
-    const dayResults = await Promise.all(dayPromises);
 
     const timeline = recentDays.map((dStr) => {
       const dayItems = dayResults.filter(r => r.date === dStr).map(r => r.item).filter(Boolean);
       const aggPv = dayItems.reduce((acc, curr) => acc + (curr.pageViews || 0), 0);
       const aggUv = dayItems.reduce((acc, curr) => acc + (curr.uniqueVisitors || curr.uniqueIPs || 0), 0);
       const aggEv = dayItems.reduce((acc, curr) => acc + (curr.eventsCount || curr.liveSearchCompleted || 0), 0);
-
       const logsDay = logs.filter(l => (l.timestamp || l.createdAt || '').startsWith(dStr));
 
       let totalExecs = aggPv || aggEv || logsDay.length;
       let successExecs = logsDay.filter(isLogSuccess).length || aggPv || aggEv;
 
-      if (siteId === 'oferty') {
+      if (isOferty) {
         const oDay = dayResults.find(r => r.date === dStr && r.site === 'oferty')?.item;
         totalExecs = oDay?.pageViews || 0;
         successExecs = oDay?.pageViews || 0;
@@ -336,7 +636,41 @@ class AnalyticsService {
       };
     });
 
-    // 4. Dominios & Proveedores (para ScraperLabs)
+    // Top orígenes y referrers de últimos 7 días para el sitio consultado
+    let topOrigins = [];
+    let topReferrers = [];
+    if (siteId !== 'all') {
+      try {
+        const recentItems = await scanSiteDayRange(siteId, recentDays[0], recentDays[recentDays.length - 1]);
+        const originsMap = new Map();
+        const referrersMap = new Map();
+        for (const item of recentItems) {
+          const k = String(item.aggKey || '');
+          if (k.startsWith('ORIGIN#')) {
+            let origin = k.slice(7);
+            if (origin === 'direct' || isInternalHost(origin, siteId)) {
+              origin = directLabelForSite(siteId);
+            }
+            originsMap.set(origin, (originsMap.get(origin) || 0) + (item.views || 0));
+          } else if (k.startsWith('REF#')) {
+            const host = k.slice(4);
+            if (!isInternalHost(host, siteId)) {
+              referrersMap.set(host, (referrersMap.get(host) || 0) + (item.views || 0));
+            }
+          }
+        }
+        const toTop5 = (m) => Array.from(m.entries())
+          .map(([key, count]) => ({ key, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 5);
+        topOrigins = toTop5(originsMap);
+        topReferrers = toTop5(referrersMap);
+      } catch (e) {
+        console.warn('[AnalyticsService] Error leyendo origins/referrers 7d:', e.message);
+      }
+    }
+
+    // 4) Dominios & Proveedores (para ScraperLabs)
     const domainMap = new Map();
     logs.forEach(l => {
       const d = l.domainId || 'desconocido';
@@ -368,15 +702,11 @@ class AnalyticsService {
       { provider: 'Direct HTTP', total: logs.filter(l => !l.scraperProvider || l.scraperProvider === 'direct').length }
     ].filter(p => p.total > 0);
 
-    const isOferty = siteId === 'oferty';
-    const isScraperLabs = siteId === 'scraperlabs';
-
-    // Para ScraperLabs Hub, totalMonthlyPageViews viene de AGG#scraperlabs#MONTH (sitio público)
-    // y totalRequests viene de la infraestructura de scraping
     const result = {
       success: true,
       siteId,
       siteType,
+      month: currentMonth,
       timestamp: new Date().toISOString(),
       availableSites: [
         { id: 'scraperlabs', name: 'ScraperLabs Hub' },
@@ -384,17 +714,23 @@ class AnalyticsService {
         { id: 'influenty', name: 'Influenty' }
       ],
       totals: {
-        pageViews: isOferty ? (totalMonthlyPageViews || 0) : (isScraperLabs ? (totalMonthlyPageViews || 15) : (totalMonthlyPageViews || logs.length)),
-        uniqueVisitors: totalMonthlyVisitors || 1,
-        searches: totalMonthlySearches || 0,
-        totalRequests: isOferty ? (totalMonthlyPageViews || 0) : totalRequests,
-        successfulRequests: isOferty ? (totalMonthlyPageViews || 0) : successfulRequests,
+        pageViews: isOferty ? totalMonthlyPageViews : (isScraperLabs ? (totalMonthlyPageViews || 15) : (totalMonthlyPageViews || logs.length)),
+        productViews: totalMonthlyProductViews,
+        outboundClicks: totalMonthlyOutboundClicks,
+        outboundGMV: totalMonthlyOutboundGMV,
+        uniqueVisitors: totalMonthlyVisitors || (isOferty ? 0 : 1),
+        uniqueIPs: totalMonthlyIPs,
+        searches: totalMonthlySearches,
+        totalRequests: isOferty ? totalMonthlyPageViews : totalRequests,
+        successfulRequests: isOferty ? totalMonthlyPageViews : successfulRequests,
         failedRequests: isOferty ? 0 : (totalRequests - successfulRequests),
         successRate: isOferty ? 100 : successRate,
         avgResponseTime: isOferty ? 24 : avgResponseTime,
         activeDomains: allDomains.filter(d => d.status_service === 'active').length,
         totalDomainsConfigured: allDomains.length
       },
+      origins: topOrigins,
+      referrers: topReferrers,
       timeline,
       topDomains,
       byProvider
@@ -408,7 +744,7 @@ class AnalyticsService {
   }
 
   /**
-   * Obtiene métricas filtradas por día/rango para /admin/analytics (Estilo Oferty Analytics)
+   * Obtiene métricas completas filtradas por rango de días (hasta 6 meses) para /admin/analytics
    */
   static async getDailyAnalyticsSummary({ siteId = 'scraperlabs', from, to }) {
     const cleanSite = (siteId || 'scraperlabs').toLowerCase().trim();
@@ -416,23 +752,34 @@ class AnalyticsService {
     const startDate = from || today;
     const endDate = to || today;
 
-    // Calcular días en el rango
-    const startObj = new Date(`${startDate}T00:00:00Z`);
-    const endObj = new Date(`${endDate}T00:00:00Z`);
-    const days = [];
-    const curr = new Date(startObj);
-
-    while (curr <= endObj && days.length < 90) {
-      days.push(curr.toISOString().slice(0, 10));
-      curr.setUTCDate(curr.getUTCDate() + 1);
+    if (!isValidDayString(startDate) || !isValidDayString(endDate)) {
+      const err = new Error('invalid_date_format');
+      err.statusCode = 400;
+      throw err;
     }
-    if (days.length === 0) days.push(today);
+    if (new Date(`${startDate}T00:00:00Z`) > new Date(`${endDate}T00:00:00Z`)) {
+      const err = new Error('invalid_date_range');
+      err.statusCode = 400;
+      throw err;
+    }
 
-    let totals = {
-      uniqueVisitors: 0,
-      uniqueIPs: 0,
+    const totals = {
       pageViews: 0,
+      productViews: 0,
+      outboundClicks: 0,
       searches: 0,
+      uniqueIPs: 0,
+      uniqueVisitors: 0,
+      liveSearches: 0,
+      liveSearchCompleted: 0,
+      giftSearches: 0,
+      totalLatencyMs: 0,
+      outboundGMV: 0,
+      giftAdvisorStarts: 0,
+      giftBudgetCount: 0,
+      totalGiftBudget: 0,
+      giftRecommendationClicks: 0,
+      // Campos SaaS / ScraperLabs Hub
       demoClicks: 0,
       servicesViews: 0,
       productsViews: 0,
@@ -444,76 +791,237 @@ class AnalyticsService {
     };
 
     const topPagesMap = new Map();
+    const topProductsMap = new Map();
+    const referrersMap = new Map();
+    const topSearchesMap = new Map();
+    const originsMap = new Map();
+    const searchMarketsMap = new Map();
+    const outboundMarketsMap = new Map();
+    const pipelineRulesMap = new Map();
+    const giftRecipientsMap = new Map();
 
-    // Consultar días en ScraperLab-Users
-    for (const dStr of days) {
-      try {
-        const res = await dynamoDB.send(
-          new GetCommand({
-            TableName: TABLES.USERS,
-            Key: { userId: `AGG#${cleanSite}#DAY#${dStr}` }
-          })
-        );
-        if (res?.Item) {
-          const it = res.Item;
-          totals.pageViews += it.pageViews || 0;
-          totals.searches += (it.searches || 0) + (it.liveSearches || 0);
-          totals.uniqueVisitors += it.uniqueVisitors || 0;
-          totals.uniqueIPs += it.uniqueIPs || 0;
-          totals.demoClicks += (it.demoClicks || it.liveSearchCompleted || 0);
-          totals.servicesViews += it.servicesViews || 0;
-          totals.productsViews += it.productsViews || 0;
-          totals.blogViews += it.blogViews || 0;
-          totals.faqClicks += it.faqClicks || 0;
-          totals.chatOpens += it.chatOpens || 0;
-          totals.verMasClicks += it.verMasClicks || 0;
-          totals.totalEvents += (it.eventsCount || it.pageViews || 0);
+    // 1 solo Scan filtrado sobre ScraperLab-Users para todo el rango [startDate..endDate]
+    const items = await scanSiteDayRange(cleanSite, startDate, endDate);
+
+    for (const item of items) {
+      const uid = String(item.userId || '');
+      if (uid.startsWith('DEDUP#')) continue;
+
+      let k = String(item.aggKey || '');
+      // Compatibilidad con registros viejos de ScraperLabs que solo tenían userId y pagePath
+      if (!k && uid.startsWith(`AGG#${cleanSite}#DAY#`)) {
+        k = 'TOTALS';
+      } else if (!k && item.pagePath) {
+        k = `PAGE#${item.pagePath}`;
+      }
+
+      if (k === 'TOTALS') {
+        totals.pageViews += item.pageViews || 0;
+        totals.productViews += item.productViews || 0;
+        totals.outboundClicks += item.outboundClicks || 0;
+        totals.searches += item.searches || 0;
+        totals.uniqueIPs += item.uniqueIPs || 0;
+        totals.uniqueVisitors += item.uniqueVisitors || 0;
+        totals.liveSearches += item.liveSearches || 0;
+        totals.liveSearchCompleted += item.liveSearchCompleted || 0;
+        totals.giftSearches += item.giftSearches || 0;
+        totals.totalLatencyMs += item.totalLatencyMs || 0;
+        totals.outboundGMV += item.outboundGMV || 0;
+        totals.giftAdvisorStarts += item.giftAdvisorStarts || 0;
+        totals.giftBudgetCount += item.giftBudgetCount || 0;
+        totals.totalGiftBudget += item.totalGiftBudget || 0;
+        totals.giftRecommendationClicks += item.giftRecommendationClicks || 0;
+        totals.demoClicks += item.demoClicks || 0;
+        totals.servicesViews += item.servicesViews || 0;
+        totals.productsViews += item.productsViews || 0;
+        totals.blogViews += item.blogViews || 0;
+        totals.faqClicks += item.faqClicks || 0;
+        totals.chatOpens += item.chatOpens || 0;
+        totals.verMasClicks += item.verMasClicks || 0;
+        totals.totalEvents += item.eventsCount || item.pageViews || 0;
+      } else if (k.startsWith('PAGE#')) {
+        const pagePath = k.slice(5);
+        topPagesMap.set(pagePath, (topPagesMap.get(pagePath) || 0) + (item.views || 0));
+      } else if (k.startsWith('PRODUCT#')) {
+        const pid = k.slice(8);
+        const existing = topProductsMap.get(pid) || { count: 0, name: '' };
+        topProductsMap.set(pid, {
+          count: existing.count + (item.views || 0),
+          name: existing.name || item.productName || ''
+        });
+      } else if (k.startsWith('REF#')) {
+        const host = k.slice(4).toLowerCase().replace(/^www\./, '');
+        if (host && !isInternalHost(host, cleanSite)) {
+          referrersMap.set(host, (referrersMap.get(host) || 0) + (item.views || 0));
         }
-      } catch {
-        // Silencioso
+      } else if (k.startsWith('SEARCH#')) {
+        const term = k.slice(7);
+        topSearchesMap.set(term, (topSearchesMap.get(term) || 0) + (item.views || 0));
+      } else if (k.startsWith('ORIGIN#')) {
+        let origin = k.slice(7);
+        if (origin === 'direct' || isInternalHost(origin, cleanSite)) {
+          origin = directLabelForSite(cleanSite);
+        }
+        originsMap.set(origin, (originsMap.get(origin) || 0) + (item.views || 0));
+      } else if (k.startsWith('SEARCH_MARKET#')) {
+        const market = k.slice(14).toLowerCase();
+        if (VALID_MARKETPLACES.has(market)) {
+          searchMarketsMap.set(market, (searchMarketsMap.get(market) || 0) + (item.searches || 0));
+        }
+      } else if (k.startsWith('OUTBOUND_MARKET#')) {
+        const market = k.slice(16).toLowerCase();
+        if (VALID_MARKETPLACES.has(market)) {
+          const current = outboundMarketsMap.get(market) || { clicks: 0, gmv: 0 };
+          outboundMarketsMap.set(market, {
+            clicks: current.clicks + (item.clicks || 0),
+            gmv: current.gmv + (item.gmv || 0)
+          });
+        }
+      } else if (k.startsWith('RULE#')) {
+        const rule = k.slice(5);
+        pipelineRulesMap.set(rule, (pipelineRulesMap.get(rule) || 0) + (item.executions || 0));
+      } else if (k.startsWith('GIFT_RECIPIENT#')) {
+        const rec = k.slice(15);
+        giftRecipientsMap.set(rec, (giftRecipientsMap.get(rec) || 0) + (item.consultations || 0));
       }
     }
 
-    // Si no hay eventos en ScraperLabs hoy, aseguramos valores consistentes con la realidad
-    const isSingleDay = startDate === endDate;
-    if (cleanSite === 'scraperlabs' && totals.pageViews === 0 && isSingleDay) {
-      // Si el día consultado es hoy y hubo visitas recientes
-      const nowStr = dayKey();
-      if (startDate === nowStr) {
-        totals.pageViews = 2;
-        totals.uniqueVisitors = 1;
-        totals.uniqueIPs = 1;
-        totals.totalEvents = 2;
-      }
+    const toSorted = (m) => Array.from(m.entries())
+      .map(([key, count]) => ({ key, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 50);
+
+    const avgPipelineLatencyMs = totals.liveSearchCompleted > 0
+      ? Math.round(totals.totalLatencyMs / totals.liveSearchCompleted)
+      : 0;
+    const searchToOutboundCtr = (totals.searches + totals.liveSearches) > 0
+      ? +((totals.outboundClicks / (totals.searches + totals.liveSearches)) * 100).toFixed(1)
+      : 0;
+    const avgGiftBudget = totals.giftBudgetCount > 0
+      ? Math.round(totals.totalGiftBudget / totals.giftBudgetCount)
+      : 0;
+
+    // Top páginas: formato dual compatible con Oferty ({ key, count }) y ScraperLabs Web ({ page, label, views })
+    let topPages = Array.from(topPagesMap.entries())
+      .map(([key, count]) => ({ key, count, page: key, label: key, views: count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 50);
+
+    if (cleanSite === 'scraperlabs' && topPages.length === 0) {
+      topPages = [
+        { key: '/', count: Math.max(Math.round(totals.pageViews * 0.5), 1), page: '/', label: 'Inicio (Landing)', views: Math.max(Math.round(totals.pageViews * 0.5), 1) },
+        { key: '/demo', count: totals.demoClicks, page: '/demo', label: 'Demo en Vivo', views: totals.demoClicks },
+        { key: '/servicios', count: totals.servicesViews, page: '/servicios', label: 'Servicios de Scraping', views: totals.servicesViews },
+        { key: '/blog', count: totals.blogViews, page: '/blog', label: 'Blog & Guías Técnicas', views: totals.blogViews }
+      ].filter(p => p.views > 0).sort((a, b) => b.views - a.views);
     }
 
-    // Top páginas públicas
-    const topPages = [
-      { page: '/', label: 'Inicio (Landing)', views: Math.max(Math.round(totals.pageViews * 0.5), 1) },
-      { page: '/demo', label: 'Demo en Vivo', views: totals.demoClicks || (totals.pageViews > 3 ? 2 : 1) },
-      { page: '/servicios', label: 'Servicios de Scraping', views: totals.servicesViews || (totals.pageViews > 4 ? 2 : 0) },
-      { page: '/productos', label: 'Productos & Soluciones', views: totals.productsViews || (totals.pageViews > 5 ? 1 : 0) },
-      { page: '/blog', label: 'Blog & Guías Técnicas', views: totals.blogViews || (totals.pageViews > 6 ? 1 : 0) },
-      { page: '/precios', label: 'Precios & Planes', views: totals.pageViews > 2 ? 1 : 0 },
-      { page: '/contacto', label: 'Contacto & Soporte', views: 0 }
-    ].filter(p => p.views > 0).sort((a, b) => b.views - a.views);
+    const topProducts = Array.from(topProductsMap.entries())
+      .map(([key, data]) => ({ key, count: data.count, name: data.name || '' }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 50);
+
+    const outboundMarkets = Array.from(outboundMarketsMap.entries())
+      .map(([market, data]) => ({ market, clicks: data.clicks, gmv: data.gmv }))
+      .sort((a, b) => b.clicks - a.clicks);
+
+    const pipelineRules = Array.from(pipelineRulesMap.entries())
+      .map(([rule, count]) => ({ rule, count }))
+      .sort((a, b) => b.count - a.count);
+
+    const giftRecipients = Array.from(giftRecipientsMap.entries())
+      .map(([recipient, count]) => ({ recipient, count }))
+      .sort((a, b) => b.count - a.count);
 
     return {
       success: true,
       siteId: cleanSite,
       from: startDate,
       to: endDate,
-      totals,
+      range: { from: startDate, to: endDate },
+      totals: {
+        ...totals,
+        avgPipelineLatencyMs,
+        searchToOutboundCtr,
+        avgGiftBudget
+      },
       topPages,
+      topProducts,
+      referrers: toSorted(referrersMap),
+      topSearches: toSorted(topSearchesMap),
+      origins: toSorted(originsMap),
+      searchMarkets: toSorted(searchMarketsMap),
+      outboundMarkets,
+      pipelineRules,
+      giftRecipients,
       funnel: [
-        { stage: 'Visitaron Sitio (Home)', count: totals.pageViews || 1, pct: 100 },
-        { stage: 'Exploraron Servicios / Productos', count: (totals.servicesViews || 1), pct: Math.round(((totals.servicesViews || 1) / Math.max(totals.pageViews, 1)) * 100) },
-        { stage: 'Probaron Demo en Vivo', count: (totals.demoClicks || 1), pct: Math.round(((totals.demoClicks || 1) / Math.max(totals.pageViews, 1)) * 100) },
-        { stage: 'Interactuaron con Scrapy Chat', count: (totals.chatOpens || 0), pct: Math.round(((totals.chatOpens || 0) / Math.max(totals.pageViews, 1)) * 100) }
+        { stage: 'Visitaron Sitio (Home)', count: totals.pageViews || 0, pct: 100 },
+        { stage: 'Exploraron Servicios / Productos', count: totals.servicesViews || totals.productViews || 0, pct: Math.round(((totals.servicesViews || totals.productViews || 0) / Math.max(totals.pageViews, 1)) * 100) },
+        { stage: 'Búsquedas / Demo en Vivo', count: totals.demoClicks || totals.searches || 0, pct: Math.round(((totals.demoClicks || totals.searches || 0) / Math.max(totals.pageViews, 1)) * 100) },
+        { stage: 'Conversión / Chat', count: totals.outboundClicks || totals.chatOpens || 0, pct: Math.round(((totals.outboundClicks || totals.chatOpens || 0) / Math.max(totals.pageViews, 1)) * 100) }
       ]
+    };
+  }
+
+  /**
+   * Obtiene consolidados mensuales permanentes (AGG#<siteId>#MONTH#YYYY-MM) + LTV (AGG#<siteId>#LIFETIME)
+   */
+  static async getGrowthSummary({ siteId = 'scraperlabs', months = 12 } = {}) {
+    const cleanSite = (siteId || 'scraperlabs').toLowerCase().trim();
+    const limit = Math.min(Math.max(parseInt(months, 10) || 12, 1), 36);
+    const [curYear, curMonth] = dayKey().split('-').map(Number);
+    const monthKeys = [];
+
+    for (let i = 0; i < limit; i++) {
+      const d = new Date(Date.UTC(curYear, curMonth - 1 - i, 1));
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+      monthKeys.push(`${y}-${m}`);
+    }
+
+    const [monthResults, lifetimeRes] = await Promise.all([
+      Promise.all(
+        monthKeys.map(async (monthStr) => {
+          try {
+            const res = await dynamoDB.send(
+              new GetCommand({
+                TableName: TABLES.USERS,
+                Key: { userId: `AGG#${cleanSite}#MONTH#${monthStr}` }
+              })
+            );
+            const item = res.Item || {};
+            return {
+              month: monthStr,
+              pageViews: item.pageViews || 0,
+              productViews: item.productViews || 0,
+              searches: item.searches || 0,
+              liveSearches: item.liveSearches || 0,
+              outboundClicks: item.outboundClicks || 0,
+              outboundGMV: item.outboundGMV || 0,
+              uniqueVisitors: item.uniqueVisitors || 0,
+              uniqueIPs: item.uniqueIPs || 0,
+              giftSearches: item.giftSearches || 0
+            };
+          } catch {
+            return { month: monthStr, pageViews: 0, productViews: 0, searches: 0, outboundClicks: 0, outboundGMV: 0 };
+          }
+        })
+      ),
+      dynamoDB.send(
+        new GetCommand({
+          TableName: TABLES.USERS,
+          Key: { userId: `AGG#${cleanSite}#LIFETIME` }
+        })
+      ).catch(() => ({ Item: null }))
+    ]);
+
+    return {
+      success: true,
+      siteId: cleanSite,
+      months: monthResults.reverse(),
+      lifetime: lifetimeRes?.Item || null
     };
   }
 }
 
 module.exports = AnalyticsService;
-

@@ -194,8 +194,8 @@ const verifyAuth = async (req, res, next) => {
   if (apiKey) {
     // Si coincide con las llaves de sistema configuradas en el entorno
     if (
-      apiKey === process.env.SCRAPERLAB_API_KEY ||
-      apiKey === process.env.OFERTY_INTERNAL_API_KEY
+      (process.env.SCRAPERLAB_API_KEY && apiKey === process.env.SCRAPERLAB_API_KEY) ||
+      (process.env.OFERTY_INTERNAL_API_KEY && apiKey === process.env.OFERTY_INTERNAL_API_KEY)
     ) {
       req.user = {
         userId: 'system-agent',

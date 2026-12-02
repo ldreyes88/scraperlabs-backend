@@ -1,14 +1,33 @@
 const AnalyticsService = require('../services/AnalyticsService');
 
 // POST /api/analytics/track (Endpoint universal de telemetría multi-tenant)
-exports.trackEvent = async (req, res, next) => {
+exports.trackEvent = async (req, res) => {
   try {
     const siteId = req.headers['x-site-id'] || req.body?.siteId || 'scraperlabs';
     const ip = (req.headers['x-forwarded-for'] || req.ip || '').toString().split(',')[0].trim();
     const userAgent = req.headers['user-agent'] || '';
-    const referrer = req.headers['referer'] || req.headers['referrer'] || '';
+    const rawReferrer = req.body?.referrer || req.headers['referer'] || req.headers['referrer'] || '';
+    const referrer = typeof rawReferrer === 'string' ? rawReferrer.trim() : '';
 
-    const { eventType = 'page_view', page = '/', visitorId, searchQuery, metadata } = req.body || {};
+    const {
+      eventType = 'page_view',
+      page = '/',
+      visitorId = '',
+      searchQuery = '',
+      productId = '',
+      productName = '',
+      utm = {},
+      clickIds = {},
+      marketplaces = [],
+      marketplace = '',
+      isGift = false,
+      ruleApplied = '',
+      latencyMs = 0,
+      productPrice = 0,
+      recipient = '',
+      budgetCOP = 0,
+      metadata = {}
+    } = req.body || {};
 
     const result = await AnalyticsService.trackEvent({
       siteId,
@@ -19,6 +38,18 @@ exports.trackEvent = async (req, res, next) => {
       referrer,
       userAgent,
       searchQuery,
+      productId,
+      productName,
+      utm,
+      clickIds,
+      marketplaces,
+      marketplace,
+      isGift,
+      ruleApplied,
+      latencyMs,
+      productPrice,
+      recipient,
+      budgetCOP,
       metadata
     });
 
@@ -30,12 +61,12 @@ exports.trackEvent = async (req, res, next) => {
   }
 };
 
-// GET /api/analytics/dashboard (Dashboard optimizado estilo Oferty con selector de sitio)
+// GET /api/analytics/dashboard (Dashboard optimizado multi-tenant con selector de sitio)
 exports.getDashboardSummary = async (req, res, next) => {
   try {
     const { from, to, limit, siteId } = req.query;
     const summary = await AnalyticsService.getDashboardSummary({
-      siteId: siteId || 'scraperlabs',
+      siteId: siteId || req.headers['x-site-id'] || 'scraperlabs',
       from,
       to,
       limit: limit ? parseInt(limit, 10) : undefined,
@@ -54,16 +85,35 @@ exports.getDailySummary = async (req, res, next) => {
   try {
     const { from, to, siteId } = req.query;
     const summary = await AnalyticsService.getDailyAnalyticsSummary({
-      siteId: siteId || 'scraperlabs',
+      siteId: siteId || req.headers['x-site-id'] || 'scraperlabs',
       from,
       to
     });
 
-    res.set('Cache-Control', 'public, max-age=60, s-maxage=120');
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
     return res.json(summary);
   } catch (error) {
+    if (error.statusCode === 400) {
+      return res.status(400).json({ error: error.message });
+    }
     next(error);
   }
 };
 
+// GET /api/analytics/growth (Consolidados mensuales permanentes + LTV multi-tenant)
+exports.getGrowth = async (req, res, next) => {
+  try {
+    const { months, siteId } = req.query;
+    const growth = await AnalyticsService.getGrowthSummary({
+      siteId: siteId || req.headers['x-site-id'] || 'scraperlabs',
+      months
+    });
 
+    res.set('Cache-Control', 'public, max-age=300, s-maxage=600');
+    return res.json(growth);
+  } catch (error) {
+    next(error);
+  }
+};

@@ -1,0 +1,250 @@
+[
+  {
+    "taskId": "task_1796171858405_quc0n",
+    "title": "Quitemos este texto \"CRUD de marketplaces globales desde la consola React\"",
+    "project": "oferty",
+    "description": "Quitemos este texto \"CRUD de marketplaces globales desde la consola React\"  en /admin/marketplaces de oferty",
+    "status": "ready_for_prod",
+    "currentAgent": "human_validator",
+    "priority": "medium",
+    "artifacts": {
+      "spec": null,
+      "architecture": null,
+      "branch": "feat/oferty-task_179",
+      "tests": null,
+      "prUrl": null,
+      "diff": "src/app/admin/marketplaces/page.js: Reemplazado \"CRUD de marketplaces globales desde la consola React\" por \"CRUD de marketplaces globales desde la consola React\" exitosamente."
+    },
+    "approvals": {
+      "architectureApproved": true,
+      "deployApproved": false
+    },
+    "history": [
+      {
+        "timestamp": "2026-12-02T00:37:38.405Z",
+        "agent": "po_agent",
+        "action": "created",
+        "note": "Tarea creada en el backlog"
+      },
+      {
+        "timestamp": "2026-12-02T00:37:40.618Z",
+        "agent": "arch_agent",
+        "action": "Aprobado por el usuario humano (ideation)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-12-02T00:37:43.712Z",
+        "agent": "dev_agent",
+        "action": "Aprobado por el usuario humano (architecture)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-12-02T00:37:53.270Z",
+        "agent": "dev_agent",
+        "action": "Desarrollado y modificado en disco con Antigravity / Gemini",
+        "note": "src/app/admin/marketplaces/page.js: Reemplazado \"CRUD de marketplaces globales desde la consola React\" por \"CRUD de marketplaces globales desde la consola React\" exitosamente."
+      },
+      {
+        "timestamp": "2026-12-02T00:38:15.746Z",
+        "agent": "qa_agent",
+        "action": "Aprobado por el usuario humano (coding)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-12-02T00:38:30.071Z",
+        "agent": "human_validator",
+        "action": "Aprobado por el usuario humano (testing)",
+        "note": ""
+      }
+    ],
+    "createdAt": "2026-12-02T00:37:38.405Z",
+    "updatedAt": "2026-12-02T00:38:30.071Z"
+  },
+  {
+    "taskId": "task_1795490850900_wolep",
+    "title": "quiero que sea mas pequeña AdminConsole-module__OvVx3a__kpiGrid",
+    "project": "oferty",
+    "description": "quiero que sea mas pequeña AdminConsole-module__OvVx3a__kpiGrid y optimizada web y moviles en admin/analytics",
+    "status": "deployed",
+    "currentAgent": "release_agent",
+    "priority": "medium",
+    "artifacts": {
+      "spec": "Reducción de .kpiGrid y .kpi en AdminConsole.module.css para Oferty",
+      "architecture": "Ajuste de CSS Grid de 4 columnas a repeat(auto-fit, minmax(180px, 1fr))",
+      "branch": "feat/oferty-smaller-kpi-grid",
+      "tests": "Validado responsivo en desktop y mobile",
+      "diff": "oferty-web/src/components/admin/AdminConsole.module.css: .kpiGrid gap 12px, .kpi padding 14px, iconos 28px",
+      "prUrl": null
+    },
+    "approvals": {
+      "architectureApproved": true,
+      "deployApproved": true
+    },
+    "history": [
+      {
+        "timestamp": "2026-11-24T03:27:30.900Z",
+        "agent": "po_agent",
+        "action": "created",
+        "note": "Tarea creada en el backlog"
+      },
+      {
+        "timestamp": "2026-11-24T03:50:44.362Z",
+        "agent": "arch_agent",
+        "action": "Aprobado por el usuario humano (ideation)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-24T03:51:10.213Z",
+        "agent": "dev_agent",
+        "action": "Aprobado por el usuario humano (architecture)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-24T03:51:36.550Z",
+        "agent": "qa_agent",
+        "action": "Aprobado por el usuario humano (coding)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-25T16:08:50.873Z",
+        "agent": "human_validator",
+        "action": "Aprobado por el usuario humano (testing)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-25T16:08:53.307Z",
+        "agent": "release_agent",
+        "action": "Aprobado por el usuario humano (ready_for_prod)",
+        "note": ""
+      }
+    ],
+    "createdAt": "2026-11-24T03:27:30.900Z",
+    "updatedAt": "2026-11-25T16:08:53.307Z"
+  },
+  {
+    "taskId": "task_1795489335607_tqc4t",
+    "title": "iconos mas pequeños",
+    "project": "oferty",
+    "description": "iconos mas pequeños y optimizados para web y movil: Búsquedas Live, Modo Regalo, Velocidad Pipeline en admin/analytics",
+    "status": "deployed",
+    "currentAgent": "release_agent",
+    "priority": "medium",
+    "artifacts": {
+      "spec": "Reducción de .kpiGrid y .kpi en AdminConsole.module.css para Oferty",
+      "architecture": "Ajuste de CSS Grid de 4 columnas a repeat(auto-fit, minmax(180px, 1fr))",
+      "branch": "feat/oferty-smaller-kpi-grid",
+      "tests": "Validado responsivo en desktop y mobile",
+      "diff": "oferty-web/src/components/admin/AdminConsole.module.css: .kpiGrid gap 12px, .kpi padding 14px, iconos 28px",
+      "prUrl": null
+    },
+    "approvals": {
+      "architectureApproved": true,
+      "deployApproved": true
+    },
+    "history": [
+      {
+        "timestamp": "2026-11-23T22:02:15-05:00",
+        "agent": "po_agent",
+        "action": "created",
+        "note": "Tarea creada en el backlog"
+      },
+      {
+        "timestamp": "2026-11-23T22:02:53-05:00",
+        "agent": "arch_agent",
+        "action": "Aprobado por el usuario humano (ideation)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-23T22:03:02-05:00",
+        "agent": "dev_agent",
+        "action": "Aprobado por el usuario humano (architecture)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-24T03:14:31.826Z",
+        "agent": "qa_agent",
+        "action": "Aprobado por el usuario humano (coding)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-24T13:50:34.834Z",
+        "agent": "human_validator",
+        "action": "Aprobado por el usuario humano (testing)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-25T16:08:55.349Z",
+        "agent": "release_agent",
+        "action": "Aprobado por el usuario humano (ready_for_prod)",
+        "note": ""
+      }
+    ],
+    "createdAt": "2026-11-23T22:02:15-05:00",
+    "updatedAt": "2026-11-25T16:08:55.349Z",
+    "actionNote": "Aprobado por el usuario humano (architecture)",
+    "note": ""
+  },
+  {
+    "taskId": "task_1795487293252_y34n7",
+    "title": "quitale el titulo \"Analítica & Partner Intelligence\" en admin/analytics",
+    "project": "oferty",
+    "description": "",
+    "status": "deployed",
+    "currentAgent": "release_agent",
+    "priority": "medium",
+    "artifacts": {
+      "spec": "Reducción de .kpiGrid y .kpi en AdminConsole.module.css para Oferty",
+      "architecture": "Ajuste de CSS Grid de 4 columnas a repeat(auto-fit, minmax(180px, 1fr))",
+      "branch": "feat/oferty-smaller-kpi-grid",
+      "tests": "Validado responsivo en desktop y mobile",
+      "diff": "oferty-web/src/components/admin/AdminConsole.module.css: .kpiGrid gap 12px, .kpi padding 14px, iconos 28px",
+      "prUrl": null
+    },
+    "approvals": {
+      "architectureApproved": true,
+      "deployApproved": true
+    },
+    "history": [
+      {
+        "timestamp": "2026-11-23T21:28:13-05:00",
+        "agent": "po_agent",
+        "action": "created",
+        "note": "Tarea creada en el backlog"
+      },
+      {
+        "timestamp": "2026-11-23T21:28:27-05:00",
+        "agent": "arch_agent",
+        "action": "Aprobado por el usuario humano (ideation)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-23T21:28:36-05:00",
+        "agent": "dev_agent",
+        "action": "Aprobado por el usuario humano (architecture)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-23T21:28:42-05:00",
+        "agent": "qa_agent",
+        "action": "Aprobado por el usuario humano (coding)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-23T21:55:08-05:00",
+        "agent": "human_validator",
+        "action": "Aprobado por el usuario humano (testing)",
+        "note": ""
+      },
+      {
+        "timestamp": "2026-11-23T21:55:28-05:00",
+        "agent": "release_agent",
+        "action": "Aprobado por el usuario humano (ready_for_prod)",
+        "note": ""
+      }
+    ],
+    "createdAt": "2026-11-23T21:28:13-05:00",
+    "updatedAt": "2026-11-23T21:55:28-05:00",
+    "actionNote": "Aprobado por el usuario humano (ready_for_prod)",
+    "note": ""
+  }
+]
