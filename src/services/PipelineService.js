@@ -4,6 +4,7 @@ const ProcessRepository = require('../repositories/ProcessRepository');
 const ProcessDetailRepository = require('../repositories/ProcessDetailRepository');
 const NodeRepository = require('../repositories/NodeRepository');
 const AIService = require('./AIService');
+const CatalogRAGService = require('./CatalogRAGService');
 const ScraperService = require('./ScraperService');
 const { calculateHomologyScore } = require('../utils/HomologyMatcher');
 const { nowColombiaISO } = require('../utils/time');
@@ -243,13 +244,42 @@ class PipelineService {
    * Manejador de AI_PROMPT
    */
   async handleAIPrompt(node, state) {
-    const { providerId, promptTemplate, model, config, isJson = false } = node.config;
-    
+    const { promptTemplate, model, config, isJson = false, useCatalogRAG = false } = node.config;
+    const isCatalogNode =
+      useCatalogRAG ||
+      node.id === 'gemini_cataloger' ||
+      (typeof promptTemplate === 'string' && promptTemplate.includes('{{rag.'));
+
+    // Inyectar contexto RAG de catálogo (fuente única: BotKnowledge + catálogo en vivo de Oferty)
+    if (isCatalogNode) {
+      const ragNodeOutput =
+        state.nodes?.rag_search?.data ||
+        state.nodes?.Rag_Search?.data ||
+        null;
+
+      const ragBundle = await CatalogRAGService.buildFullRAGContext({
+        query: state.input?.product_family_name || state.input?.query || '',
+        brand: state.input?.candidate_brand || state.input?.brand || '',
+        category: state.input?.candidate_category || state.input?.category || '',
+        liveData: ragNodeOutput
+      });
+
+      state.rag = {
+        catalog_rules: ragBundle.rulesText,
+        catalog_examples: ragBundle.livePromptSection,
+        catalog_context: ragBundle.combinedContext
+      };
+    }
+
     // Resolver variables en el template
     const prompt = this.resolveTemplate(promptTemplate, state);
-    
+
     if (isJson) {
-      return await AIService.generateJSON(prompt, model, config);
+      const result = await AIService.generateJSON(prompt, model, config);
+      if (isCatalogNode && result && typeof result === 'object' && result.family) {
+        return CatalogRAGService.enforceCatalogStandards(result);
+      }
+      return result;
     } else {
       return await AIService.generateContent(prompt, model, config);
     }
@@ -385,8 +415,24 @@ class PipelineService {
       timeout = 30000 
     } = node.config;
 
-    const url = this.resolveTemplate(urlTemplate, state);
-    
+    let url = this.resolveTemplate(urlTemplate, state);
+
+    // Codificar valores de query string de forma segura (evita errores con espacios, comillas o acentos)
+    if (typeof url === 'string' && url.includes('?')) {
+      const [base, ...rest] = url.split('?');
+      const rawQuery = rest.join('?');
+      const safePairs = rawQuery.split('&').map(pair => {
+        const eqIdx = pair.indexOf('=');
+        if (eqIdx === -1) return encodeURIComponent(pair);
+        const k = pair.slice(0, eqIdx);
+        const v = pair.slice(eqIdx + 1);
+        let decodedV = v;
+        try { decodedV = decodeURIComponent(v); } catch (_) {}
+        return `${k}=${encodeURIComponent(decodedV)}`;
+      });
+      url = `${base}?${safePairs.join('&')}`;
+    }
+
     // Resolver headers
     const headers = {};
     for (const [key, template] of Object.entries(headersTemplates)) {
@@ -413,6 +459,25 @@ class PipelineService {
       } catch (e) {
         // Si no es JSON válido, enviar como string (ej: form-data o texto plano)
         data = resolvedBody;
+      }
+
+      // Preservar candidateId e initialMarketplaces al ingestar catálogo en Oferty desde un candidato
+      if (
+        data &&
+        typeof data === 'object' &&
+        !Array.isArray(data) &&
+        typeof url === 'string' &&
+        url.includes('/api/internal/ai/catalogs') &&
+        state.input?.candidateId &&
+        !data.candidateId
+      ) {
+        data = {
+          ...data,
+          candidateId: String(state.input.candidateId),
+          ...(Array.isArray(state.input.initialMarketplaces)
+            ? { initialMarketplaces: state.input.initialMarketplaces }
+            : {})
+        };
       }
     }
 
@@ -468,25 +533,39 @@ class PipelineService {
 
     if (typeof template !== 'string') return template;
     
+    // Helper para navegación tolerante a mayúsculas en state.nodes (ej: Rag_Search -> rag_search)
+    const resolvePath = (pathStr) => {
+      const parts = pathStr.split('.');
+      let current = state;
+      for (let idx = 0; idx < parts.length; idx++) {
+        const part = parts[idx];
+        if (!current || typeof current !== 'object') {
+          return { found: false, missingPart: part };
+        }
+        if (current[part] !== undefined) {
+          current = current[part];
+        } else if (idx === 1 && parts[0] === 'nodes') {
+          const ciKey = Object.keys(current).find(k => k.toLowerCase() === part.toLowerCase());
+          if (ciKey !== undefined) {
+            current = current[ciKey];
+          } else {
+            return { found: false, missingPart: part };
+          }
+        } else {
+          return { found: false, missingPart: part };
+        }
+      }
+      return { found: true, value: current };
+    };
+
     // Si el template es exactamente un tag {{variable}}, devolvemos el valor crudo (obj, array, etc)
     const trimmed = template.trim();
     const tagMatch = trimmed.match(/^\{\{(.+?)\}\}$/);
     
     if (tagMatch && !trimmed.includes('}} {{')) {
       const path = tagMatch[1].trim();
-      const parts = path.split('.');
-      let current = state;
-      let found = true;
-      
-      for (const part of parts) {
-        if (!current || current[part] === undefined) {
-          found = false;
-          break;
-        }
-        current = current[part];
-      }
-      
-      if (found) return current;
+      const lookup = resolvePath(path);
+      if (lookup.found) return lookup.value;
     }
     
     // Reemplazo estándar para templates compuestos (devuelve siempre string)
@@ -499,17 +578,13 @@ class PipelineService {
         return process.env[envVar] !== undefined ? process.env[envVar] : '';
       }
 
-      const parts = trimmedPath.split('.');
-      let current = state;
-      
-      for (const part of parts) {
-        if (!current || current[part] === undefined) {
-          console.warn(`[Pipeline] Variable {{${trimmedPath}}} no resuelta. Falta '${part}' en el estado.`);
-          return match;
-        }
-        current = current[part];
+      const lookup = resolvePath(trimmedPath);
+      if (!lookup.found) {
+        console.warn(`[Pipeline] Variable {{${trimmedPath}}} no resuelta. Falta '${lookup.missingPart}' en el estado.`);
+        return match;
       }
-      
+
+      const current = lookup.value;
       return typeof current === 'object' ? JSON.stringify(current) : current;
     });
   }
