@@ -830,14 +830,18 @@ class PipelineService {
       ? rawMarkets 
       : String(rawMarkets).split(',').map(m => m.trim().toLowerCase());
 
-    // Extraer pulgadas o especificaciones si vienen en specs o en input
+    // Extraer pulgadas únicamente para categorías de pantallas grandes (TVs / Monitores)
     const specs = state.input?.specs || {};
     let searchTerms = query;
-    const inchSpec = specs.tamano_pantalla || specs.pulgadas || specs.pantalla || state.input?.tamano_pantalla;
-    if (inchSpec && !/\b\d+\s*(pulgadas|pulg|"|'|cm)\b/i.test(query)) {
-      const match = String(inchSpec).match(/\d+/);
-      if (match) {
-        searchTerms = `${query} ${match[0]} Pulgadas`;
+    const categoryNorm = String(state.input?.category || '').toLowerCase();
+    const isLargeScreenCategory = /(televisor|tv|monitor|proyector)/i.test(categoryNorm) || /(televisor|smart\s*tv|uhd|qled|oled|monitor)/i.test(query);
+    const inchSpec = specs.tamano_pantalla || specs.pulgadas || (isLargeScreenCategory ? specs.pantalla : null) || state.input?.tamano_pantalla;
+    if (inchSpec && isLargeScreenCategory && !/\b\d+\s*(pulgadas|pulg|"|'|cm)\b/i.test(query)) {
+      const inchStr = String(inchSpec);
+      const explicitMatch = inchStr.match(/(\d+(?:\.\d+)?)\s*(?:pulgadas|pulg|"|')/i) || inchStr.match(/^\s*(\d+)\s*$/);
+      const parsedInches = explicitMatch ? Math.round(Number(explicitMatch[1])) : 0;
+      if (parsedInches >= 18) {
+        searchTerms = `${query} ${parsedInches} Pulgadas`;
       }
     }
 

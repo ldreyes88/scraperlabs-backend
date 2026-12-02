@@ -105,10 +105,27 @@ function calculateHomologyScore(base = {}, candidate = {}) {
   for (const acc of ACCESSORY_KEYWORDS) {
     const accRegex = new RegExp(`\\b${acc}\\b`, 'i');
     if (accRegex.test(candNorm) && !accRegex.test(baseNorm)) {
+      // Excepción: "bateria" mencionada como especificación técnica del equipo (ej. "Batería 5000mAh")
+      if (acc === 'bateria' && (/\bbateria\s+\d+/i.test(candNorm) || /\b\d+\s*mah\b/i.test(candNorm))) {
+        continue;
+      }
       return {
         score: 0,
         isMatch: false,
         reasons: [`Descartado: contiene palabra de accesorio/repuesto ("${acc}")`]
+      };
+    }
+  }
+
+  // 1.05 REGLA DE EXCLUSIÓN: Productos reacondicionados o usados (si el base es nuevo)
+  const REFURBISHED_KEYWORDS = ['reacondicionado', 'refurbished', 'usado', 'seminuevo', 'exhibicion', 'open box'];
+  for (const refKw of REFURBISHED_KEYWORDS) {
+    const refRegex = new RegExp(`\\b${refKw}\\b`, 'i');
+    if (refRegex.test(candNorm) && !refRegex.test(baseNorm)) {
+      return {
+        score: 0,
+        isMatch: false,
+        reasons: [`Descartado: producto ${refKw} no coincide con producto nuevo`]
       };
     }
   }
@@ -161,6 +178,21 @@ function calculateHomologyScore(base = {}, candidate = {}) {
         score: 0,
         isMatch: false,
         reasons: [`Descartado: variante de modelo no coincide (base=${baseBestSub} vs cand=${candBestSub || 'estándar'})`]
+      };
+    }
+  }
+
+  // 1.3 REGLA DE GENERACIÓN DE SERIE (ej. S26 vs S25, A55 vs A54, iPhone 17 vs iPhone 16)
+  const baseGenMatches = baseNorm.match(/\b([a-z])(\d{2})\b/g) || [];
+  const candGenMatches = candNorm.match(/\b([a-z])(\d{2})\b/g) || [];
+  for (const bg of baseGenMatches) {
+    const prefix = bg[0];
+    const samePrefixInCand = candGenMatches.filter(cg => cg[0] === prefix);
+    if (samePrefixInCand.length > 0 && !samePrefixInCand.includes(bg)) {
+      return {
+        score: 0,
+        isMatch: false,
+        reasons: [`Descartado: generación de serie no coincide (base=${bg} vs cand=${samePrefixInCand.join(',')})`]
       };
     }
   }
