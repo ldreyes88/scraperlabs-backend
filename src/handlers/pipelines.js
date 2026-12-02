@@ -84,15 +84,19 @@ exports.deletePipeline = async (req, res, next) => {
 exports.runPipeline = async (req, res, next) => {
   try {
     const { pipelineId } = req.params;
-    const isSync = req.query.sync === 'true' || 
-                   req.body?.isSync === true || 
-                   req.body?.mode === 'live_realtime';
+    const isLambda = Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+    const isSync = req.query.sync === 'true' ||
+                   req.body?.isSync === true ||
+                   req.body?.mode === 'live_realtime' ||
+                   (isLambda && pipelineId === 'gemini-catalog-builder' && req.query.sync !== 'false');
 
-    // Iniciamos la ejecución (síncrona para búsquedas live en tiempo real, asíncrona para pipelines batch)
+    // En AWS Lambda, una promesa sin await se congela al devolver 200;
+    // ejecutamos con await para pipelines AI rápidos o cuando se solicita sync=true.
     const processId = await PipelineService.start(pipelineId, req.body, { isSync });
     res.json({
       success: true,
-      processId
+      processId,
+      isSync
     });
   } catch (error) {
     next(error);
