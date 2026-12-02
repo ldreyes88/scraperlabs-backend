@@ -63,7 +63,8 @@ scraperlab-backend/
 │       ├── helpers.js                  (Utilidades generales)
 │       ├── response.js                 (Formateo de respuestas)
 │       ├── time.js                     (Utilidades de tiempo y zona horaria Colombia)
-│       └── currency.js                 (Manejo de monedas y sanitización)
+│       ├── currency.js                 (Manejo de monedas y sanitización)
+│       └── vtex.js                     (Selección de vendedor propio VTEX y extracción de pay_options desde teasers)
 ├── scripts/
 │   ├── createTableBotTables.js         (Creación de tablas ScraperLab-Bots, BotKnowledge, ChatSessions)
 │   ├── seed-bot-builder-pipeline.js    (Semilla del pipeline y nodos de auto-entrenamiento de bots)
