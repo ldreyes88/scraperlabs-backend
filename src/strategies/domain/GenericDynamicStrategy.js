@@ -2,6 +2,7 @@
 
 const BaseDomainStrategy = require('./BaseDomainStrategy');
 const cheerio = require('cheerio');
+const { fetchExitoProductByUrl } = require('../../utils/vtex');
 
 /**
  * Estrategia Genérica que depende 100% de la configuración en Base de Datos.
@@ -14,6 +15,20 @@ class GenericDynamicStrategy extends BaseDomainStrategy {
     let method = `DB-Dynamic-${scrapeType}`;
     
     try {
+      // 0. Fast-path VTEX directo para detalle de exito.com (evita Cloudflare en AWS Lambda y trae pay_options exactos en <200ms)
+      if (scrapeType === 'detail' && (domainConfig.domainId === 'exito.com' || /exito\.com/i.test(url))) {
+        const vtexData = await fetchExitoProductByUrl(url);
+        if (vtexData && vtexData.currentPrice > 0) {
+          return this.formatResponse({
+            success: true,
+            marketplace: domainConfig.domainId || 'exito.com',
+            method: `${method}+VTEX-Direct`,
+            url,
+            details: { ...vtexData, countryCode: domainConfig.countryCode || 'CO' }
+          });
+        }
+      }
+
       // 1. Preparar configuración de extracción (los flags ya vienen del dominio)
       // Nota: El providerConfig ya viene resuelto (mezclado con overrides) desde el servicio
       let options = { 

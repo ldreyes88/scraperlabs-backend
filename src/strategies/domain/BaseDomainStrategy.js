@@ -80,7 +80,8 @@ class BaseDomainStrategy {
     // Patrones específicos de captchas y retos de bots
     const specificPatterns = [
       'nav-header-captcha', 'challenge-form', 'robot_check', 
-      'cf-challenge', 'g-recaptcha', 'captcha-delivery',
+      'cf-challenge', 'cf-browser-verification', 'challenges.cloudflare.com',
+      'g-recaptcha', 'captcha-delivery',
       'protection by cloudflare', 'access denied',
       'suspicious-traffic-frontend', 'account-verification', 'gz/account-verification'
     ];
@@ -92,9 +93,9 @@ class BaseDomainStrategy {
       return true;
     }
 
-    // 2. Verificar palabra 'blocked' pero de forma restrictiva para evitar falsos positivos
-    // e.g. en el título o en encabezados principales
-    if (/<title>[^<]*blocked[^<]*<\/title>/i.test(cleanHtml) || 
+    // 2. Verificar páginas de reto Cloudflare ("Just a moment...") o 'blocked' en título/encabezado
+    if (/<title>\s*just a moment\.{0,3}\s*<\/title>/i.test(cleanHtml) ||
+        /<title>[^<]*blocked[^<]*<\/title>/i.test(cleanHtml) || 
         /<h1[^>]*>[^<]*blocked[^<]*<\/h1>/i.test(cleanHtml)) {
       return true;
     }

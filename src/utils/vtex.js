@@ -246,7 +246,75 @@ function extractVtexPayOptions(commertialOffer = {}, currentPriceOverride = null
   return options;
 }
 
+/**
+ * Obtiene los datos completos de un producto de exito.com directamente desde
+ * el endpoint público de catálogo VTEX (sin pasar por Cloudflare ni Chromium).
+ *
+ * @param {string} url - URL de detalle en exito.com (ej: https://www.exito.com/.../p)
+ * @returns {Promise<Object|null>}
+ */
+async function fetchExitoProductByUrl(url) {
+  try {
+    const parsed = new URL(url);
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    if (!pathname.endsWith('/p')) return null;
+
+    const skuId = parsed.searchParams.get('skuId');
+    const apiUrl = `https://exitocol.vtexcommercestable.com.br/api/catalog_system/pub/products/search${pathname}`;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+    try {
+      const res = await fetch(apiUrl, {
+        signal: controller.signal,
+        redirect: 'follow',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          'Accept': 'application/json'
+        }
+      });
+
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!Array.isArray(data) || data.length === 0) return null;
+
+      const product = data[0];
+      const items = Array.isArray(product.items) ? product.items : [];
+      const targetItem = (skuId && items.find((i) => String(i.itemId) === String(skuId))) || items[0];
+      if (!targetItem) return null;
+
+      const sellers = Array.isArray(targetItem.sellers) ? targetItem.sellers : [];
+      const selectedSeller = selectVtexSeller(sellers, { preferFirstParty: true });
+      const co = selectedSeller?.commertialOffer || {};
+
+      const currentPrice = toSafeNumber(co.Price ?? co.spotPrice, 0);
+      const originalPrice = toSafeNumber(co.ListPrice ?? co.PriceWithoutDiscount, currentPrice);
+      if (currentPrice <= 0) return null;
+
+      const pay_options = extractVtexPayOptions(co, currentPrice);
+      const image = targetItem.images?.[0]?.imageUrl || '';
+
+      return {
+        title: product.productName || targetItem.nameComplete || targetItem.name || '',
+        currentPrice,
+        originalPrice: originalPrice >= currentPrice ? originalPrice : currentPrice,
+        image,
+        seller: selectedSeller?.sellerName || 'exito',
+        pay_options,
+        url
+      };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  } catch (err) {
+    console.warn(`[VTEX] Fallback directo falló para ${url}:`, err.message);
+    return null;
+  }
+}
+
 module.exports = {
   selectVtexSeller,
-  extractVtexPayOptions
+  extractVtexPayOptions,
+  fetchExitoProductByUrl
 };
