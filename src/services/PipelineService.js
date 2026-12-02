@@ -8,6 +8,7 @@ const CatalogRAGService = require('./CatalogRAGService');
 const ScraperService = require('./ScraperService');
 const { calculateHomologyScore } = require('../utils/HomologyMatcher');
 const { nowColombiaISO } = require('../utils/time');
+const { selectVtexSeller, extractVtexPayOptions } = require('../utils/vtex');
 
 class PipelineService {
   /**
@@ -925,9 +926,27 @@ class PipelineService {
           }
           if (items && items.length > 0) {
             candidates = items.slice(0, 3).map((item, idx) => {
-              const price = toSafeNumber(item.items?.[0]?.sellers?.[0]?.commertialOffer?.Price, 0);
-              const origPrice = toSafeNumber(item.items?.[0]?.sellers?.[0]?.commertialOffer?.ListPrice, price);
+              const sellers = item.items?.[0]?.sellers || [];
+              const selectedSeller = selectVtexSeller(sellers, { preferFirstParty: true }) || sellers[0];
+              const commertialOffer = selectedSeller?.commertialOffer || {};
+              const price = toSafeNumber(commertialOffer.Price, 0);
+              const origPrice = toSafeNumber(commertialOffer.ListPrice, price);
               const discount = (origPrice > price && origPrice > 0) ? Math.round(((origPrice - price) / origPrice) * 100) : 0;
+              const rawPayOptions = extractVtexPayOptions(commertialOffer, price);
+              const formattedPayOptions = {};
+              for (const [optKey, opt] of Object.entries(rawPayOptions)) {
+                const optDiscount = (price > 0 && price > opt.price)
+                  ? Math.round((1 - (opt.price / price)) * 100)
+                  : 0;
+                formattedPayOptions[optKey] = {
+                  id: opt.id || optKey,
+                  name: opt.name || optKey,
+                  price: opt.price,
+                  currency: 'COP',
+                  discount_percentage: optDiscount,
+                  badge: opt.badge || null
+                };
+              }
               const pName = item.productName || query;
               const rawLink = item.link || (item.linkText ? `https://www.exito.com/${item.linkText}/p` : `https://www.exito.com/s?q=${encodeURIComponent(query)}`);
               const cleanUrl = rawLink.replace('exitocol.vtexcommercestable.com.br', 'www.exito.com');
@@ -936,6 +955,7 @@ class PipelineService {
                 marketplaceName: 'Éxito',
                 store: 'Éxito',
                 domainId: 'exito.com',
+                seller: selectedSeller?.sellerName || 'exito',
                 name: pName,
                 productName: pName,
                 title: pName,
@@ -943,6 +963,7 @@ class PipelineService {
                 currentPrice: price,
                 originalPrice: origPrice,
                 discount,
+                pay_options: formattedPayOptions,
                 url: cleanUrl,
                 image: item.items?.[0]?.images?.[0]?.imageUrl || null,
                 position: idx + 1

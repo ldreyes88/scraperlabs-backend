@@ -3,6 +3,7 @@
 const cheerio = require('cheerio');
 const { nowColombiaISO } = require('../../utils/time');
 const { cleanPrice, getCurrencyConfig } = require('../../utils/currency');
+const { selectVtexSeller, extractVtexPayOptions } = require('../../utils/vtex');
 
 class BaseDomainStrategy {
   constructor(providerStrategy) {
@@ -140,7 +141,33 @@ class BaseDomainStrategy {
             }
             
             if (obj.offers) {
-              const allOffers = Array.isArray(obj.offers) ? obj.offers : [obj.offers];
+              const rawOffers = Array.isArray(obj.offers)
+                ? obj.offers
+                : (Array.isArray(obj.offers.offers) ? obj.offers.offers : [obj.offers]);
+
+              // Si hay múltiples ofertas de distintos vendedores (ej: VTEX/Éxito con 3P + seller propio "1"),
+              // priorizar el vendedor marcado como sellerDefault en itemOffered.sellers o seller.identifier === "1"
+              let allOffers = rawOffers;
+              if (rawOffers.length > 1) {
+                const defaultSellerId = (() => {
+                  for (const o of rawOffers) {
+                    const itemSellers = o?.itemOffered?.sellers;
+                    if (Array.isArray(itemSellers)) {
+                      const def = itemSellers.find(s => s?.sellerDefault && Number(s?.commertialOffer?.AvailableQuantity ?? 1) > 0);
+                      if (def?.sellerId) return String(def.sellerId);
+                    }
+                  }
+                  return null;
+                })();
+
+                const preferredOffer =
+                  (defaultSellerId && rawOffers.find(o => String(o?.seller?.identifier) === defaultSellerId && Number(o?.price) > 0)) ||
+                  rawOffers.find(o => String(o?.seller?.identifier) === '1' && Number(o?.price) > 0);
+
+                if (preferredOffer) {
+                  allOffers = [preferredOffer];
+                }
+              }
               
               const offerPrices = [];
               const offerHighPrices = [];
@@ -189,8 +216,8 @@ class BaseDomainStrategy {
                 // Prioridad 3: Heurística de múltiples ofertas (Común en Falabella donde el segundo offer es el original)
                 // Solo si pertenecen al mismo vendedor (para evitar mezclar precios de diferentes sellers de marketplace)
                 else if (offerPrices.length > 1) {
-                  const sellers = offers
-                    .map(o => (typeof o.seller === 'object' ? o.seller?.name : o.seller))
+                  const sellers = allOffers
+                    .map(o => (typeof o.seller === 'object' ? (o.seller?.name || o.seller?.identifier) : o.seller))
                     .filter(Boolean);
                   const uniqueSellers = new Set(sellers.map(s => String(s).toLowerCase().trim()));
 
@@ -265,7 +292,8 @@ class BaseDomainStrategy {
 
       // 2. Fallback a rutas conocidas si no hay personalizada o no funcionó
       if (!product) {
-        product = json.props?.pageProps?.productData || 
+        product = json.props?.pageProps?.data?.product ||
+                  json.props?.pageProps?.productData || 
                   json.props?.pageProps?.initialState?.product?.detail;
       }
       
@@ -276,6 +304,27 @@ class BaseDomainStrategy {
         const titlePath = config.titlePath || 'name';
         const title = this.getValueByPath(product, titlePath);
         if (title) data.title = title;
+
+        // Soporte VTEX FastStore (ej: exito.com): sellers[] con commertialOffer y teasers
+        if (Array.isArray(product.sellers) && product.sellers.length > 0) {
+          const selectedSeller = selectVtexSeller(product.sellers);
+          const co = selectedSeller?.commertialOffer;
+          if (co) {
+            if (!data.currentPrice && (co.Price || co.spotPrice)) {
+              data.currentPrice = co.Price || co.spotPrice;
+            }
+            if (!data.originalPrice && (co.ListPrice || co.PriceWithoutDiscount)) {
+              data.originalPrice = co.ListPrice || co.PriceWithoutDiscount;
+            }
+            if (selectedSeller.sellerName) {
+              data.seller = selectedSeller.sellerName;
+            }
+            const vtexPayOptions = extractVtexPayOptions(co, data.currentPrice);
+            if (Object.keys(vtexPayOptions).length > 0) {
+              data.pay_options = vtexPayOptions;
+            }
+          }
+        }
         
         // Precios
         const pricePath = config.pricePath;
@@ -579,7 +628,7 @@ extractFromScripts($, patterns = []) {
     }
 
     // 3. Auto-detecciones inteligentes como fallback estándar
-    // Si no vino en config pero existe data-cmr-price en el DOM (Falabella)
+    // 3a. Si no vino en config pero existe data-cmr-price en el DOM (Falabella)
     if (!options.cmr) {
       const cmrEl = $('[data-cmr-price]').first();
       if (cmrEl.length > 0) {
@@ -594,6 +643,24 @@ extractFromScripts($, patterns = []) {
           };
         }
       }
+    }
+
+    // 3b. Auto-detección de opciones de pago VTEX FastStore desde __NEXT_DATA__ (ej: Éxito: CrediÉxito, Tarjeta Éxito, Addi)
+    const nextDataRaw = $('#__NEXT_DATA__').html();
+    if (nextDataRaw) {
+      try {
+        const nextJson = JSON.parse(nextDataRaw);
+        const sellers = nextJson?.props?.pageProps?.data?.product?.sellers;
+        if (Array.isArray(sellers) && sellers.length > 0) {
+          const selectedSeller = selectVtexSeller(sellers);
+          const vtexOptions = extractVtexPayOptions(selectedSeller?.commertialOffer);
+          for (const [k, opt] of Object.entries(vtexOptions)) {
+            if (!options[k]) {
+              options[k] = opt;
+            }
+          }
+        }
+      } catch (e) {}
     }
 
     return options;
