@@ -12,7 +12,7 @@ const ddb = DynamoDBDocumentClient.from(client, {
 });
 
 const SOURCE_TABLE = 'Oferty-Users';
-const TARGET_TABLE = 'ScraperLab-Users';
+const TARGET_TABLE = process.env.ANALYTICS_TABLE_NAME || 'ScraperLab-Analytics';
 const CUTOFF_DATE = '2026-05-29'; // 6 meses atrás desde hoy (2026-11-29)
 
 async function runMigration() {
@@ -41,8 +41,9 @@ async function runMigration() {
 
   // 2. Acumuladores para el Lifetime (LTV histórico completo)
   const lifetime = {
-    userId: 'AGG#oferty#LIFETIME',
+    pk: 'AGG#oferty#LIFETIME',
     siteId: 'oferty',
+    aggKey: 'LIFETIME',
     pageViews: 0,
     searches: 0,
     productViews: 0,
@@ -85,12 +86,19 @@ async function runMigration() {
       lifetime.liveSearchCompleted += item.liveSearchCompleted || 0;
       lifetime.totalLatencyMs += item.totalLatencyMs || 0;
 
-      // Conservar el mes en ScraperLab-Users
-      detailedItemsToMigrate.push({
+      // Conservar el mes en ScraperLab-Analytics
+      const cleanMonth = {
         ...item,
-        userId: `AGG#oferty#MONTH#${monthStr}`,
-        siteId: 'oferty'
-      });
+        pk: `AGG#oferty#MONTH#${monthStr}`,
+        siteId: 'oferty',
+        aggMonth: monthStr,
+        aggKey: 'TOTALS_MONTH'
+      };
+      delete cleanMonth.email;
+      delete cleanMonth.userId;
+      delete cleanMonth.aggDay;
+      delete cleanMonth.ttl;
+      detailedItemsToMigrate.push(cleanMonth);
 
       if (monthStr < '2026-06') {
         preSixMonthsTotals.monthsCount++;
@@ -107,12 +115,17 @@ async function runMigration() {
 
         if (dayStr >= CUTOFF_DATE) {
           // Dentro de los últimos 6 meses: conservar detalle
-          const newUserId = suffix ? `DIM#oferty#DAY#${dayStr}${suffix}` : `AGG#oferty#DAY#${dayStr}`;
-          detailedItemsToMigrate.push({
+          const newPk = suffix ? `DIM#oferty#DAY#${dayStr}${suffix}` : `AGG#oferty#DAY#${dayStr}`;
+          const cleanDaily = {
             ...item,
-            userId: newUserId,
-            siteId: 'oferty'
-          });
+            pk: newPk,
+            siteId: 'oferty',
+            aggDay: dayStr,
+            aggKey: item.aggKey || (suffix ? suffix.slice(1) : 'TOTALS')
+          };
+          delete cleanDaily.email;
+          delete cleanDaily.userId;
+          detailedItemsToMigrate.push(cleanDaily);
         }
       }
     }

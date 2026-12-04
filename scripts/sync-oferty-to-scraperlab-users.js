@@ -2,7 +2,7 @@ const { dynamoDB, TABLES } = require('../src/config/database');
 const { ScanCommand, BatchWriteCommand } = require('@aws-sdk/lib-dynamodb');
 
 const SOURCE_TABLE = TABLES.OFERTY_USERS || 'Oferty-Users';
-const TARGET_TABLE = TABLES.USERS || 'ScraperLab-Users';
+const TARGET_TABLE = TABLES.ANALYTICS || 'ScraperLab-Analytics';
 const SITE_ID = 'oferty';
 
 const NUMERIC_TOTALS_FIELDS = [
@@ -75,7 +75,7 @@ async function syncOfertyToScraperLab() {
 
   const targetMap = new Map();
   const lifetime = {
-    userId: `AGG#${SITE_ID}#LIFETIME`,
+    pk: `AGG#${SITE_ID}#LIFETIME`,
     siteId: SITE_ID,
     aggKey: 'LIFETIME',
     updatedAt: new Date().toISOString()
@@ -90,16 +90,19 @@ async function syncOfertyToScraperLab() {
 
     if (email.startsWith('AGG#MONTH#')) {
       const monthStr = item.aggMonth || email.slice(10);
-      const userId = `AGG#${SITE_ID}#MONTH#${monthStr}`;
+      const pk = `AGG#${SITE_ID}#MONTH#${monthStr}`;
       const cleanMonth = {
         ...item,
-        userId,
+        pk,
         siteId: SITE_ID,
         aggMonth: monthStr,
         aggKey: 'TOTALS_MONTH'
       };
+      delete cleanMonth.email;
+      delete cleanMonth.userId;
+      delete cleanMonth.aggDay;
       delete cleanMonth.ttl; // Permanente sin TTL
-      targetMap.set(userId, cleanMonth);
+      targetMap.set(pk, cleanMonth);
       monthCount++;
 
       for (const f of NUMERIC_TOTALS_FIELDS) {
@@ -110,29 +113,31 @@ async function syncOfertyToScraperLab() {
       if (!match) continue;
       const dayStr = match[1];
       const suffix = match[2]; // '' o '#PAGE#...' etc.
-      const userId = suffix
+      const pk = suffix
         ? `DIM#${SITE_ID}#DAY#${dayStr}${suffix}`
         : `AGG#${SITE_ID}#DAY#${dayStr}`;
 
       const cleanDaily = {
         ...item,
-        userId,
+        pk,
         siteId: SITE_ID,
         aggDay: dayStr,
         aggKey: item.aggKey || (suffix ? suffix.slice(1) : 'TOTALS'),
         ttl: ttl180DaysFromDay(dayStr)
       };
-      targetMap.set(userId, cleanDaily);
+      delete cleanDaily.email;
+      delete cleanDaily.userId;
+      targetMap.set(pk, cleanDaily);
       dailyCount++;
     }
   }
 
   // Agregar LIFETIME permanente sin TTL
-  targetMap.set(lifetime.userId, lifetime);
+  targetMap.set(lifetime.pk, lifetime);
 
   console.log(`2) Preparados para ${TARGET_TABLE}: ${dailyCount} diarios, ${monthCount} mensuales + 1 LIFETIME = ${targetMap.size} items.`);
 
-  // 3) Detectar claves obsoletas/sucias de siteId='oferty' en ScraperLab-Users (ej: ORIGIN#direct, REF#oferty.com.co)
+  // 3) Detectar claves obsoletas/sucias de siteId='oferty' en ScraperLab-Analytics (ej: ORIGIN#direct, REF#oferty.com.co)
   console.log(`3) Revisando claves obsoletas de siteId='${SITE_ID}' en ${TARGET_TABLE}...`);
   const existingOfertyIds = [];
   lastKey = undefined;
@@ -142,31 +147,31 @@ async function syncOfertyToScraperLab() {
         TableName: TARGET_TABLE,
         FilterExpression: 'siteId = :sid',
         ExpressionAttributeValues: { ':sid': SITE_ID },
-        ProjectionExpression: 'userId',
+        ProjectionExpression: 'pk',
         ExclusiveStartKey: lastKey
       })
     );
     for (const it of res.Items || []) {
-      const uid = String(it.userId || '');
-      if (uid.startsWith(`AGG#${SITE_ID}#`) || uid.startsWith(`DIM#${SITE_ID}#`)) {
-        existingOfertyIds.push(uid);
+      const pkVal = String(it.pk || '');
+      if (pkVal.startsWith(`AGG#${SITE_ID}#`) || pkVal.startsWith(`DIM#${SITE_ID}#`)) {
+        existingOfertyIds.push(pkVal);
       }
     }
     lastKey = res.LastEvaluatedKey;
   } while (lastKey);
 
-  const staleIds = existingOfertyIds.filter(uid => !targetMap.has(uid));
+  const staleIds = existingOfertyIds.filter(pkVal => !targetMap.has(pkVal));
   console.log(`   Existentes en ${TARGET_TABLE}: ${existingOfertyIds.length} | Obsoletos/duplicados a limpiar: ${staleIds.length}`);
 
   if (staleIds.length > 0) {
     const deleted = await batchWrite(
       TARGET_TABLE,
-      staleIds.map(userId => ({ DeleteRequest: { Key: { userId } } }))
+      staleIds.map(pk => ({ DeleteRequest: { Key: { pk } } }))
     );
     console.log(`   Limpiados en ${TARGET_TABLE}: ${deleted}/${staleIds.length}`);
   }
 
-  // 4) Escribir todos los items normalizados en ScraperLab-Users
+  // 4) Escribir todos los items normalizados en ScraperLab-Analytics
   const itemsToWrite = Array.from(targetMap.values());
   console.log(`4) Escribiendo ${itemsToWrite.length} items en ${TARGET_TABLE}...`);
   const written = await batchWrite(
