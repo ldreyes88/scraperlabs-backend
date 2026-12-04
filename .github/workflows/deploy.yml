@@ -5,6 +5,10 @@ on:
     branches: [master]
   workflow_dispatch:
 
+concurrency:
+  group: scraperlab-backend-prod-deploy
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -44,6 +48,15 @@ jobs:
           else
             echo "❌ S3 bucket 'scraperlab-backend' not found"
             exit 1
+          fi
+
+      - name: Wait if CloudFormation stack is updating
+        run: |
+          STATUS=$(aws cloudformation describe-stacks --stack-name scraperlab-backend-prod --query "Stacks[0].StackStatus" --output text 2>/dev/null || echo "NONE")
+          echo "Current stack status: $STATUS"
+          if [[ "$STATUS" == *"IN_PROGRESS"* ]]; then
+            echo "⏳ Waiting for active CloudFormation update to finish..."
+            aws cloudformation wait stack-update-complete --stack-name scraperlab-backend-prod || true
           fi
 
       - name: Deploy to AWS Lambda
