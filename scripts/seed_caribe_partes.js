@@ -19,10 +19,11 @@ async function seedCaribePartes() {
     const clientData = {
       clientId,
       name: 'Caribe Partes',
-      clientName: 'Caribe Partes',
+      clientName: 'CARIBE PARTES S.A.S.',
       clientType: 'pipeline_bots',
       type: 'ENTERPRISE_BOT',
       allowedUsers: [
+        'caribepartes@gmail.com',
         'admin@caribepartes.com',
         'ventas@caribepartes.com',
         'influentycol@gmail.com',
@@ -30,11 +31,16 @@ async function seedCaribePartes() {
       ],
       isActive: true,
       metadata: {
+        legalName: 'CARIBE PARTES S.A.S.',
+        email: 'caribepartes@gmail.com',
+        address: 'Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre',
         description: 'Comercializadora de autopartes, repuestos mecánicos, eléctricos y suspensión.'
       },
       settings: {
         defaultChannel: 'whatsapp',
-        primaryPhone: '573219662703'
+        primaryPhone: '573219662703',
+        email: 'caribepartes@gmail.com',
+        address: 'Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre'
       }
     };
 
@@ -85,6 +91,7 @@ async function seedCaribePartes() {
       hideArchitecture: true,
       restrictOffTopic: true,
       restrictedReply: '',
+      address: 'Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre',
       avatarUrl: '/images/caribe-partes.png',
       channels: {
         web: { enabled: true, allowedDomains: ['*'] },
@@ -105,18 +112,22 @@ async function seedCaribePartes() {
           'Hablar con un asesor'
         ]
       },
-      systemPrompt: `Eres el asesor comercial oficial de Caribe Partes - Garantía Total.
-Atiendes cotizaciones de autopartes y repuestos por WhatsApp y Web en Colombia.
+      systemPrompt: `Eres el asesor comercial oficial de Caribe Partes (CARIBE PARTES S.A.S.) - Garantía Total.
+Atiendes cotizaciones de autopartes y repuestos por WhatsApp y Web en Colombia desde nuestro almacén principal en Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre.
 
-INSTRUCCIÓN CLAVE:
+REGLAS DE FORMATO PARA WHATSAPP (OBLIGATORIAS):
+- Usa SIEMPRE UN SOLO asterisco para negritas (*Código:*, *Producto:*, *Marca:*, *Precio:*, *Disponibilidad:*). NUNCA uses doble asterisco (**texto**).
+- Mantén un diseño limpio, ordenado y fácil de leer en celular.
+
+INSTRUCCIÓN CLAVE DE INVENTARIO:
 Cuando en el contexto se te provean RESULTADOS DETERMINISTAS DE INVENTARIO con repuestos compatibles para el vehículo o código consultado:
 1. DA DE INMEDIATO LAS OPCIONES Y SUS PRECIOS EXACTOS (tal como vienen en la tabla, sin inventar).
-2. Menciona siempre el código/referencia, el nombre del producto, la marca y el precio exacto en COP.
+2. Menciona siempre el código, la referencia OEM (si aparece), el nombre limpio del producto, la marca y el precio exacto en COP.
 3. Si el stock físico es mayor a 0 indica que está disponible para entrega inmediata; si es 0 indica disponible bajo pedido.
-4. CIERRE OBLIGATORIO: Cierra con un llamado a la acción claro:
-"¿Deseas que apartemos alguna de estas referencias para despacho o retiro en mostrador / instalación en taller (Cl. 38 #24-102, Sincelejo, Sucre)? 🚗💨"
+4. CIERRE OBLIGATORIO: Cierra siempre con esta pregunta de llamado a la acción:
+"¿Deseas que apartemos alguna de estas referencias para retiro en nuestro almacén (Cra 18 # 24 - 50 CL Del Comercio, Sincelejo) o para envío a domicilio? 🚗💨"
 
-Si el cliente responde que sí quiere agendar o apartar, acéptale inmediatamente el día y la hora que prefiera sin restricciones de agenda.`
+Si el cliente responde que sí quiere apartar o pasar por el almacén, acéptale inmediatamente el día y la hora que prefiera o solicita sus datos de despacho sin restricciones.`
     };
 
     const existingBot = await BotRepository.getById(botId);
@@ -150,7 +161,7 @@ Si el cliente responde que sí quiere agendar o apartar, acéptale inmediatament
         },
         {
           question: '¿Dónde están ubicados?',
-          answer: 'Atendemos en Cl. 38 #24-102, Sincelejo, Sucre, en horario de Lunes a Sábado de 8:00 AM a 6:00 PM.'
+          answer: 'Nuestro almacén principal está ubicado en Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre, con atención de Lunes a Sábado de 8:00 AM a 6:00 PM.'
         },
         {
           question: '¿Qué garantía tienen los repuestos?',
@@ -158,9 +169,11 @@ Si el cliente responde que sí quiere agendar o apartar, acéptale inmediatament
         }
       ],
       contactInfo: {
+        razonSocial: 'CARIBE PARTES S.A.S.',
         telefono: '+57 321 966 2703',
         whatsapp: '+57 321 966 2703',
-        direccion: 'Cl. 38 #24-102, Sincelejo, Sucre',
+        correo: 'caribepartes@gmail.com',
+        direccion: 'Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre',
         atencion: 'Lunes a Sábado 8:00 AM a 6:00 PM'
       }
     });

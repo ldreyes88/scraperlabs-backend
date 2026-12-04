@@ -9,20 +9,20 @@ const VEHICLE_TOKENS = new Set([
   'chevrolet', 'renault', 'toyota', 'mazda', 'kia', 'hyundai', 'nissan', 'suzuki',
   'ford', 'volkswagen', 'mitsubishi', 'honda', 'jeep', 'dodge', 'peugeot', 'fiat',
   'chery', 'jac', 'foton', 'dfsk', 'subaru', 'ssangyong', 'isuzu', 'daihatsu',
-  'spark', 'cronos', 'gt', 'beat', 'sail', 'aveo', 'optra', 'onix', 'tracker',
+  'spark', 'cronos', 'gt', 'beat', 'sail', 'aveo', 'optra', 'astra', 'onix', 'tracker',
   'cruze', 'sonic', 'captiva', 'dmax', 'luv', 'rodeo', 'corsa', 'esteem', 'swift',
-  'vitara', 'alto', 'jimny', 'baleno', 'ertiga', 'celerio',
+  'vitara', 'alto', 'jimny', 'baleno', 'ertiga', 'celerio', 'zafira',
   'logan', 'sandero', 'stepway', 'duster', 'oroch', 'captur', 'kwid', 'clio',
-  'symbol', 'megane', 'twingo', 'kangoo', 'koleos', 'master', 'trafic',
+  'symbol', 'megane', 'twingo', 'kangoo', 'koleos', 'master', 'trafic', 'fluence',
   'hilux', 'vigo', 'revo', 'prado', 'fortuner', '4runner', 'rav4', 'corolla',
   'yaris', 'camry', 'land', 'cruiser', 'tundra', 'burbuja', 'macho',
   'allegro', 'cx5', 'cx30', 'cx3', 'cx9', 'bt50', 'demio',
   'picanto', 'ion', 'ekotaxi', 'rio', 'stylus', 'spice', 'cerato', 'forte',
   'sportage', 'sorento', 'soul', 'carens', 'pregios',
-  'atos', 'i10', 'getz', 'accent', 'vision', 'verna', 'gyro', 'elantra', 'tucson',
+  'atos', 'i10', 'getz', 'accent', 'vision', 'verna', 'gyro', 'elantra', 'sonata', 'tucson',
   'ix35', 'santa', 'starex', 'h1', 'hd65', 'hd78',
-  'march', 'versa', 'sentra', 'B13', 'b13', 'b14', 'b15', 'tiida', 'note', 'kicks',
-  'qashqai', 'xtrail', 'frontier', 'np300', 'navara', 'd21', 'd22', 'urvan',
+  'march', 'versa', 'sentra', 'almera', 'b13', 'b14', 'b15', 'tiida', 'note', 'kicks',
+  'qashqai', 'xtrail', 'pathfinder', 'murano', 'frontier', 'np300', 'navara', 'd21', 'd22', 'urvan',
   'fiesta', 'ecosport', 'escape', 'explorer', 'ranger', 'fusion', 'focus',
   'gol', 'voyage', 'saveiro', 'jetta', 'bora', 'amarok', 'tiguan', 'crossfox',
   'montero', 'l200', 'sportero', 'asx', 'outlander', 'lancer', 'canter',
@@ -80,15 +80,60 @@ class CaribePartesRepository {
   }
 
   /**
+   * Repara palabras pegadas y corrupciones generadas por reemplazos masivos en Excel/ERP
+   * (ej: OPTRASERO -> OPTRA, ELANTRASERO -> ELANTRA, SENTRASERO -> SENTRA, TRASERODERECHAMAZDA -> TRASERO DERECHA MAZDA)
+   * devolviendo un título limpio y legible para mostrar al cliente.
+   */
+  static cleanProductDisplayName(raw = '') {
+    if (!raw) return '';
+    let s = String(raw)
+      // 1. Revertir corrupciones internas de modelos/marcas producidas en el Excel origen
+      .replace(/OPTRASERO/gi, 'OPTRA ')
+      .replace(/ELANTRASERO/gi, 'ELANTRA ')
+      .replace(/SENTRASERO/gi, 'SENTRA ')
+      .replace(/A[SZ]TRASERO/gi, 'ASTRA ')
+      .replace(/ZETRASERO/gi, 'ZETRA ')
+      .replace(/PAT+HFINDERECHA|PATFHINDERECHA/gi, 'PATHFINDER ')
+      .replace(/OUTLANDERECHA/gi, 'OUTLANDER ')
+      .replace(/XTENDERECHA|XTRNDERECHA/gi, 'XTENDER ')
+      .replace(/\bDDELANTERO/gi, 'DELANTERO')
+      // 2. Corregir errores ortográficos visibles frecuentes del ERP
+      .replace(/\bREPATACION\b/gi, 'REPARACION')
+      .replace(/\bLAN\s+CRUSIER\b/gi, 'LAND CRUISER')
+      .replace(/\bCRUSIER\b/gi, 'CRUISER');
+
+    // 3. Separar cadenas pegadas de posiciones (aplicar 2 pasadas para cadenas triples ej. SUPERIORDELANTERODERECHACHEVROLET)
+    for (let pass = 0; pass < 2; pass++) {
+      s = s.replace(
+        /(SUPERIOR|INFERIOR|EXTERIOR|INTERIOR|DELANTER[OA]|TRASER[OA]|IZQUIERD[OA]|DERECH[OA])(?=[A-Z0-9ÁÉÍÓÚÑ])/gi,
+        '$1 '
+      );
+      s = s.replace(
+        /(?<=[A-ZÁÉÍÓÚÑ]{3})(SUPERIOR|INFERIOR|DELANTER[OA]|TRASER[OA]|IZQUIERD[OA]|DERECH[OA])\b/gi,
+        ' $1'
+      );
+    }
+
+    // 4. Separar modelo pegado a cilindraje (ej. VIGO2.7 -> VIGO 2.7) y normalizar espacios en "/"
+    s = s
+      .replace(/([A-ZÁÉÍÓÚÑ]{3,})(\d+\.\d+)/gi, '$1 $2')
+      .replace(/\s*\/\s*/g, ' / ')
+      .replace(/\bA\s*\/\s*C\b/gi, 'A/C')
+      .replace(/\bA\s*\/\s*T\b/gi, 'A/T')
+      .replace(/\bM\s*\/\s*T\b/gi, 'M/T')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+    return s;
+  }
+
+  /**
    * Normaliza texto automotriz separando palabras pegadas, corrigiendo errores comunes de ERP
    * y expandiendo abreviaturas frecuentes de catálogos de repuestos.
    */
   static normalizeAutoText(raw = '') {
     if (!raw) return '';
-    let s = String(raw)
-      // Separar palabras pegadas frecuentes en ERP (ej. DELANTERODERECHACHEVROLET, TRASEROMAZDA, VIGO2.7)
-      .replace(/(DELANTER[OA]|TRASER[OA]|IZQUIERD[OA]|DERECH[OA]|SUPERIOR|INFERIOR)(?=[A-ZÁÉÍÓÚÑ])/gi, '$1 ')
-      .replace(/([A-ZÁÉÍÓÚÑ]{4,})(\d+\.\d+)/gi, '$1 $2')
+    let s = this.cleanProductDisplayName(raw)
       .toLowerCase()
       .replace(/ñ/g, 'n')
       .normalize('NFD')
@@ -313,11 +358,13 @@ class CaribePartesRepository {
       const groupNorm = this.normalizeAutoText(raw.grupo || '');
       const nameNorm = this.normalizeAutoText(raw.nombreOriginal || '');
 
+      const nombreLimpio = this.cleanProductDisplayName(raw.nombreOriginal || '');
       const doc = {
         codigo: raw.codigo,
         codigoLimpio: raw.codigoLimpio || String(raw.codigo || '').replace(/[^a-zA-Z0-9]/g, ''),
         referenciaOEM: raw.referenciaOEM || '',
         nombreOriginal: raw.nombreOriginal || '',
+        nombreLimpio,
         marca: raw.marca || 'GENERICA',
         grupo: (raw.grupo || 'REPUESTOS').trim(),
         groupNorm,

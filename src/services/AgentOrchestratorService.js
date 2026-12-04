@@ -257,7 +257,7 @@ class AgentOrchestratorService {
           knowledgeContext = `\n\n=== RESULTADOS DETERMINISTAS DE INVENTARIO (TABLA DYNAMODB - DATOS 100% REALES) ===
 Usa OBLIGATORIAMENTE estos datos para responder al cliente sobre precios y disponibilidad. NO inventes otros precios ni referencias.
 ${matchedProducts.map(p => `- CÓDIGO: ${p.codigo}${p.referenciaOEM ? ` | REF OEM: ${p.referenciaOEM}` : ''}
-  PRODUCTO: ${p.nombreOriginal}
+  PRODUCTO: ${p.nombreLimpio || CaribePartesRepository.cleanProductDisplayName(p.nombreOriginal)}
   MARCA: ${p.marca} | CATEGORÍA: ${p.grupo}
   PRECIO REAL: ${p.precioFormato}
   STOCK FÍSICO: ${p.stockTotal} unidad(es) (${p.disponible ? 'Disponible para entrega inmediata' : 'Disponible bajo pedido'})`).join('\n\n')}
@@ -277,6 +277,12 @@ No se encontraron coincidencias exactas en inventario para los términos actuale
         console.warn('[Orchestrator] Advertencia: Base de conocimiento DynamoDB no disponible:', kErr.message);
       }
       reply = await this.generateKnowledgeResponse(message, conversationHistory, bot, knowledgeContext);
+    }
+
+    // Normalizar negritas nativas (*texto*) cuando el canal es WhatsApp
+    if (channel === 'whatsapp' && reply) {
+      const WhatsAppService = require('./WhatsAppService');
+      reply = WhatsAppService.formatForWhatsApp(reply);
     }
 
     // 5. Registrar respuesta del asistente en la sesión (defensivo)
@@ -508,21 +514,28 @@ ${bot.name}:`;
   }
 
   /**
-   * Appointment Agent: Agenda citas e instalaciones sin validaciones de agenda
+   * Appointment Agent: Agenda citas, apartados o entregas sin validaciones de agenda
    */
   static async generateAppointmentResponse(message, history = [], bot, entities = {}) {
-    const prompt = `Eres el asesor de citas y serviteca oficial de "${bot.name}" - Garantía Total en Sincelejo, Sucre.
-Dirección del taller / serviteca: Cl. 38 #24-102, Sincelejo, Sucre.
-El cliente desea agendar o apartar una cita/turno para compra, revisión o instalación de repuestos/llantas.
+    const isCaribePartes = bot.botId === 'caribe-partes' || bot.clientId === 'caribe-partes';
+    const storeAddress = bot.address || (isCaribePartes
+      ? 'Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre'
+      : 'Cl. 38 #24-102, Sincelejo, Sucre');
+    const locationLabel = isCaribePartes ? 'almacén principal' : 'taller / serviteca';
+
+    const prompt = `Eres el asesor comercial oficial de "${bot.name}" - Garantía Total en Sincelejo, Sucre.
+Dirección de nuestro ${locationLabel}: ${storeAddress}.
+El cliente desea apartar sus repuestos, coordinar retiro/despacho o agendar atención.
 Entidades detectadas hasta ahora: ${JSON.stringify(entities)}
 
-REGLA FUNDAMENTAL DE AGENDAMIENTO (SIN RESTRICCIONES):
-- ACEPTA INMEDIATAMENTE el día y la hora que el cliente propone o prefiera. NUNCA digas que no hay agenda, ni que tienes la agenda llena, ni pidas revisar un calendario externo.
-- Si el cliente ya dio día u hora (ej: "el viernes a las 10 am"):
-  1. Confirma con entusiasmo su turno: "¡Listo! Te acabo de agendar para el [Día/Hora] en nuestro taller (Cl. 38 #24-102, Sincelejo, Sucre)".
-  2. Si falta su nombre o número de contacto, pídeselo cordialmente para registrarlo en el sistema y tener listo el equipo de taller y tus repuestos.
-- Si el cliente solo dijo "quiero agendar":
-  1. Pregúntale qué día y en qué horario le queda más cómodo pasar por nuestro taller (Cl. 38 #24-102, Sincelejo, Sucre).
+REGLA FUNDAMENTAL DE APARTADO / AGENDAMIENTO (SIN RESTRICCIONES):
+- ACEPTA INMEDIATAMENTE el día y la hora que el cliente propone o prefiera. NUNCA digas que no hay disponibilidad de horario ni pidas revisar un calendario externo.
+- Si el cliente ya dio día u hora (ej: "paso mañana a las 10 am"):
+  1. Confirma con entusiasmo: "¡Listo! Te dejamos todo apartado y programado para el [Día/Hora] en nuestro ${locationLabel} (${storeAddress})".
+  2. Si falta su nombre o número de contacto, pídeselo cordialmente para dejar registrada su orden.
+- Si el cliente solo dijo "quiero apartarlo" o "quiero pasar":
+  1. Pregúntale si prefiere pasar a recogerlo en nuestro ${locationLabel} (${storeAddress}) — y en qué horario — o si prefiere envío a domicilio indicando su dirección/ciudad.
+- Usa formato nativo de WhatsApp para negritas con UN SOLO asterisco (*texto*), NUNCA uses doble asterisco (**texto**).
 - Mantén tono servicial, profesional y ágil con emojis automotrices (🚗, 📅, ⏱️, 📍).
 
 Historial reciente:

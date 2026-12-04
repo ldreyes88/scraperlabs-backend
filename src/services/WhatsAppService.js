@@ -26,6 +26,18 @@ class WhatsAppService {
   }
 
   /**
+   * Convierte negritas Markdown (**texto**) al formato nativo de WhatsApp (*texto*)
+   * para evitar que se muestren dobles asteriscos en el teléfono del cliente.
+   */
+  static formatForWhatsApp(text = '') {
+    if (!text) return '';
+    return String(text)
+      .replace(/\*{2,}([^*\n]+?)\*{2,}/g, '*$1*')
+      .replace(/^#{1,4}\s+(.+)$/gm, '*$1*')
+      .trim();
+  }
+
+  /**
    * Envía un mensaje de texto a través de WhatsApp Cloud API (Meta Graph API)
    * @param {Object} params
    * @param {string} params.to - Número de destino o user_id de WhatsApp
@@ -38,6 +50,8 @@ class WhatsAppService {
     if (!to || !text) {
       throw new Error('Parámetros "to" y "text" son obligatorios para enviar mensaje por WhatsApp');
     }
+
+    const formattedText = this.formatForWhatsApp(text);
 
     // Si es un user_id de WhatsApp (ej: "CO.1664368808670870"), se envía tal cual.
     // Si es un número telefónico tradicional, dejamos únicamente los dígitos.
@@ -62,7 +76,7 @@ class WhatsAppService {
       type: 'text',
       text: {
         preview_url: Boolean(previewUrl),
-        body: text
+        body: formattedText
       }
     };
 
