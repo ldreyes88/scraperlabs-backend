@@ -444,6 +444,8 @@ class ProcessRepository {
     try {
       let count = 0;
       let lastEvaluatedKey = null;
+      let pages = 0;
+      const MAX_SCAN_PAGES = 15;
 
       do {
         const scanParams = {
@@ -453,9 +455,9 @@ class ProcessRepository {
             ':userId': userId,
             ':processType': processType
           },
-          // Si especificamos un limit en el conteo (ej: para demo), 
-          // ayuda a no leer toda la tabla si ya superamos el límite
-          Limit: limit ? Math.min(limit * 10, 100) : 50 
+          // Select: 'COUNT' sin Limit pequeño permite evaluar hasta 1MB por página
+          // sin transferir payloads completos, evitando timeouts de API Gateway
+          Select: 'COUNT'
         };
 
         if (lastEvaluatedKey) {
@@ -466,14 +468,14 @@ class ProcessRepository {
           new ScanCommand(scanParams)
         );
 
-        count += (result.Items || []).length;
+        count += result.Count || 0;
         lastEvaluatedKey = result.LastEvaluatedKey;
+        pages += 1;
 
-        // Si ya llegamos al límite solicitado (ej: 3 para demo), podemos parar
         if (limit && count >= limit) {
           return count;
         }
-      } while (lastEvaluatedKey);
+      } while (lastEvaluatedKey && pages < MAX_SCAN_PAGES);
 
       return count;
     } catch (error) {

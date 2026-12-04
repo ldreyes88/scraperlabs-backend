@@ -9,4 +9,4 @@
   - `src/middleware/`: Manejo global (`errorHandler.js`), CORS.
   - `src/utils/`: Helpers reutilizables (`response.js`, `time.js`).
 - Calidad: Sintaxis válida y sin errores. Mantener actualizados `scraperlabs-backend-structure.txt` y `scraperlabs-backend-arquitecture.txt`.
-- Despliegues & Git: Los agentes están autorizados a realizar `commit` y `push` directo a la rama productiva (`master`) tras verificar sintaxis y validaciones correspondientes.
+- Despliegues & Git: Los agentes están autorizados a realizar `commit` y `push` directo a la rama productiva (`master`) tras verificar sintaxis y validaciones correspondientes. **NUNCA desplegar directamente a AWS** (prohibido correr `serverless deploy`, `sls deploy` o comandos de despliegue directo a AWS); todo despliegue a producción debe pasar exclusivamente por `git commit` + `git push` para que GitHub Actions se encargue.

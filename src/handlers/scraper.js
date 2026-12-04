@@ -8,24 +8,38 @@ const DEMO_MAX_QUERIES = parseInt(process.env.DEMO_MAX_QUERIES || '3', 10);
 const buildDemoPayload = (serviceResult) => {
   const raw = serviceResult?.data || {};
   const prices = raw?.prices || {};
+  const details = raw?.details || {};
+  const title = details?.title || raw?.title || '';
+  const image = details?.image || raw?.image || '';
+  const seller = details?.seller || raw?.seller || undefined;
+  const payOptions = prices?.pay_options || details?.pay_options || {};
   const currentPrice = raw?.currentPrice ?? prices?.current ?? 0;
   const originalPrice = raw?.originalPrice ?? prices?.original ?? currentPrice;
   const discount = raw?.discount ?? prices?.discount_percentage ?? 0;
-  const availability = raw?.availability;
+  const availability = details?.availability ?? raw?.availability;
   const inStock =
     typeof raw?.inStock === 'boolean'
       ? raw.inStock
-      : (typeof availability === 'string'
-        ? !/(sin stock|agotado|out of stock|no disponible)/i.test(availability)
-        : undefined);
+      : (typeof availability === 'boolean'
+        ? availability
+        : (typeof availability === 'string'
+          ? !/(sin stock|agotado|out of stock|no disponible)/i.test(availability)
+          : undefined));
+
+  const isSuccess = raw?.success !== false && currentPrice > 0;
 
   return {
-    success: true,
-    marketplace: raw?.marketplace || serviceResult?.marketplace || 'N/A',
+    success: isSuccess,
+    ...(isSuccess ? {} : { error: raw?.error || 'No se pudo extraer el precio del producto en el marketplace' }),
+    marketplace: raw?.marketplace || serviceResult?.metadata?.domain || serviceResult?.marketplace || 'N/A',
     data: {
+      title,
+      ...(image ? { image } : {}),
+      ...(seller ? { seller } : {}),
       currentPrice,
       originalPrice,
       discount,
+      ...(Object.keys(payOptions).length > 0 ? { pay_options: payOptions } : {}),
       ...(typeof inStock === 'boolean' ? { inStock } : {})
     },
     durationMs: serviceResult?.metadata?.responseTime || 0,
@@ -33,6 +47,7 @@ const buildDemoPayload = (serviceResult) => {
       scrapeType: 'detail',
       domain: serviceResult?.metadata?.domain,
       provider: serviceResult?.metadata?.provider,
+      method: raw?.metadata?.method,
       timestamp: serviceResult?.metadata?.timestamp
     }
   };
@@ -116,8 +131,10 @@ exports.scrapeDemo = async (req, res, next) => {
       });
     }
 
-    const demoQueries = await ProcessRepository.countByUserAndProcessType(userId, 'demo', DEMO_MAX_QUERIES);
     const isAdmin = req.user?.role === 'admin';
+    const demoQueries = isAdmin
+      ? 0
+      : await ProcessRepository.countByUserAndProcessType(userId, 'demo', DEMO_MAX_QUERIES);
 
     if (!isAdmin && demoQueries >= DEMO_MAX_QUERIES) {
       return res.status(429).json({
