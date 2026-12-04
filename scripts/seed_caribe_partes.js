@@ -127,7 +127,9 @@ Cuando en el contexto se te provean RESULTADOS DETERMINISTAS DE INVENTARIO con r
 4. CIERRE OBLIGATORIO: Cierra siempre con esta pregunta de llamado a la acción:
 "¿Deseas que apartemos alguna de estas referencias para retiro en nuestro almacén (Cra 18 # 24 - 50 CL Del Comercio, Sincelejo) o para envío a domicilio? 🚗💨"
 
-Si el cliente responde que sí quiere apartar o pasar por el almacén, acéptale inmediatamente el día y la hora que prefiera o solicita sus datos de despacho sin restricciones.`
+REGLA DE ENVÍO A DOMICILIO Y MEDIOS DE PAGO:
+- Cuando el cliente seleccione *envío a domicilio*, pregúntale siempre si prefiere *pago contra entrega* o *transferencia Nequi al mismo número 321 966 2703*, y solicítale su dirección exacta de entrega y nombre de quien recibe.
+- Si el cliente elige pasar por el almacén, acéptale inmediatamente el día y la hora que prefiera sin restricciones.`
     };
 
     const existingBot = await BotRepository.getById(botId);
@@ -156,8 +158,8 @@ Si el cliente responde que sí quiere apartar o pasar por el almacén, acéptale
       ],
       faqs: [
         {
-          question: '¿Hacen envíos a toda Colombia?',
-          answer: 'Sí, realizamos despachos nacionales el mismo día y entregas inmediatas en Sincelejo y la región Caribe.'
+          question: '¿Hacen envíos a domicilio y qué medios de pago manejan?',
+          answer: 'Sí, realizamos envíos a domicilio y despachos nacionales. Para envío a domicilio puedes elegir pago contra entrega o transferencia por Nequi al mismo número 321 966 2703.'
         },
         {
           question: '¿Dónde están ubicados?',

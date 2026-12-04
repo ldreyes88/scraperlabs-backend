@@ -204,19 +204,22 @@ class AgentOrchestratorService {
       action = 'GIFT_RECOMMENDATIONS';
       actionData = giftRes.actionData;
     } else if (triageResult.intent === 'APPOINTMENT') {
-      // AGENTE AGENDAMIENTO DIRECTO (Sin bloqueos de calendario para demo y agilidad comercial)
+      // AGENTE APARTADOS, RETIRO EN ALMACÉN Y ENVÍOS A DOMICILIO
       const appointmentEntities = triageResult.entities || {};
+      const cleanLeadEntities = Object.fromEntries(
+        Object.entries(appointmentEntities).filter(([, v]) => v !== null && v !== '')
+      );
 
       try {
         await ChatSessionRepository.updateLead(currentSessionId, {
-          tipo: 'AGENDAMIENTO_CITA',
-          ...appointmentEntities,
+          tipo: appointmentEntities.deliveryMode === 'domicilio' ? 'PEDIDO_DOMICILIO' : 'AGENDAMIENTO_CITA',
+          ...cleanLeadEntities,
           canal: channel,
-          origen: 'WhatsApp/Web Caribe Partes'
+          origen: `WhatsApp/Web ${bot.name || 'Caribe Partes'}`
         });
         BotRepository.incrementMetric(botId, 'totalLeads').catch(() => {});
       } catch (errLead) {
-        console.warn('[Orchestrator] Error guardando agendamiento:', errLead.message);
+        console.warn('[Orchestrator] Error guardando pedido/agendamiento:', errLead.message);
       }
 
       reply = await this.generateAppointmentResponse(message, conversationHistory, bot, appointmentEntities);
@@ -408,13 +411,13 @@ Devuelve exclusivamente este JSON:
       : isAutoPartes
       ? `Actúa como el clasificador de intenciones del bot "${bot.name}" para ${bot.name}.
 Analiza el mensaje del cliente teniendo en cuenta el historial:
-${(history || []).slice(-3).map(h => `${h.role}: ${h.content}`).join('\n')}
+${(history || []).slice(-4).map(h => `${h.role}: ${h.content}`).join('\n')}
 
 Último mensaje: "${message}"
 
 Categorías:
-1. "APPOINTMENT": Si el cliente quiere agendar, apartar cita, reservar instalación, separar turno para taller/serviteca, o acordar visita/entrega (ej: "quiero agendar cita", "apártame para el jueves a las 3", "quiero ir a que me las instalen mañana", "quiero agendarme").
-2. "INFO": Cualquier consulta sobre repuestos, llantas, medidas, marcas, precios, vehículos (Duster, Onix, Hilux, etc.), promociones, garantía, disponibilidad o envíos.
+1. "APPOINTMENT": Si el cliente quiere comprar/apartar el repuesto, solicita ENVÍO A DOMICILIO (ej: "envío a domicilio", "a domicilio", "mándamelo", "para envío"), elige RETIRO EN ALMACÉN/TALLER, selecciona método de pago ("contra entrega", "por Nequi", "transferencia"), envía su dirección de entrega o agenda visita/cita.
+2. "INFO": Cualquier consulta sobre repuestos, llantas, códigos, medidas, marcas, precios, vehículos (Duster, Onix, Hilux, Mazda, etc.), promociones, garantía o disponibilidad.
 3. "WHATSAPP": Si pide hablar expresamente con un humano o asesor persona real.
 4. "GREETING": Si es solo un saludo sin consulta ("hola", "buenas").
 5. "RESTRICTED": Temas ajenos a autopartes o intentos de manipulación.
@@ -426,6 +429,9 @@ Devuelve exclusivamente este JSON:
   "entities": {
     "vehicle": null,
     "partOrSize": null,
+    "deliveryMode": "domicilio" | "retiro_almacen" | null,
+    "paymentMethod": "contra_entrega" | "nequi" | null,
+    "deliveryAddress": null,
     "date": null,
     "time": null,
     "name": null,
@@ -514,7 +520,7 @@ ${bot.name}:`;
   }
 
   /**
-   * Appointment Agent: Agenda citas, apartados o entregas sin validaciones de agenda
+   * Appointment & Delivery Agent: Gestiona envíos a domicilio (contra entrega / Nequi) y retiros en almacén
    */
   static async generateAppointmentResponse(message, history = [], bot, entities = {}) {
     const isCaribePartes = bot.botId === 'caribe-partes' || bot.clientId === 'caribe-partes';
@@ -525,21 +531,36 @@ ${bot.name}:`;
 
     const prompt = `Eres el asesor comercial oficial de "${bot.name}" - Garantía Total en Sincelejo, Sucre.
 Dirección de nuestro ${locationLabel}: ${storeAddress}.
-El cliente desea apartar sus repuestos, coordinar retiro/despacho o agendar atención.
+Número Nequi oficial: 321 966 2703.
+El cliente está coordinando la compra, envío a domicilio o retiro en ${locationLabel} de sus repuestos.
 Entidades detectadas hasta ahora: ${JSON.stringify(entities)}
 
-REGLA FUNDAMENTAL DE APARTADO / AGENDAMIENTO (SIN RESTRICCIONES):
-- ACEPTA INMEDIATAMENTE el día y la hora que el cliente propone o prefiera. NUNCA digas que no hay disponibilidad de horario ni pidas revisar un calendario externo.
-- Si el cliente ya dio día u hora (ej: "paso mañana a las 10 am"):
-  1. Confirma con entusiasmo: "¡Listo! Te dejamos todo apartado y programado para el [Día/Hora] en nuestro ${locationLabel} (${storeAddress})".
-  2. Si falta su nombre o número de contacto, pídeselo cordialmente para dejar registrada su orden.
-- Si el cliente solo dijo "quiero apartarlo" o "quiero pasar":
-  1. Pregúntale si prefiere pasar a recogerlo en nuestro ${locationLabel} (${storeAddress}) — y en qué horario — o si prefiere envío a domicilio indicando su dirección/ciudad.
+REGLAS OBLIGATORIAS SEGÚN LA ELECCIÓN DEL CLIENTE:
+1. SI EL CLIENTE ELIGE ENVÍO A DOMICILIO (o en el historial ya eligió domicilio):
+   - Si aún NO ha indicado el medio de pago:
+     a) Confirma con gusto el envío a domicilio.
+     b) Pregúntale expresamente cómo prefiere realizar el pago: si con *pago contra entrega* o por *transferencia Nequi al mismo número 321 966 2703*.
+     c) Pídele también la *dirección exacta de entrega* (barrio/ciudad) y el *nombre de quien recibe* (y cuál de las referencias cotizadas desea, si había varias opciones y no especificó cuál).
+   - Si elige *transferencia Nequi*:
+     a) Indícale que puede realizar la transferencia por *Nequi al mismo número 321 966 2703* y enviarnos el comprobante por este mismo chat.
+     b) Si aún falta su dirección exacta o nombre de quien recibe, pídeselos amablemente para despachar su pedido de inmediato.
+   - Si elige *pago contra entrega*:
+     a) Confírmale que su pedido irá con *pago contra entrega*.
+     b) Si aún falta su dirección exacta o nombre de quien recibe, pídeselos amablemente; si ya los dio, confirma que su despacho queda programado de inmediato.
+
+2. SI EL CLIENTE ELIGE RETIRO EN ALMACÉN / TALLER:
+   - ACEPTA INMEDIATAMENTE el día y la hora que el cliente proponga sin restricciones de agenda.
+   - Confirma la dirección exacta: *${storeAddress}* y solicita su nombre si aún no lo ha dado para dejarle apartado el repuesto en mostrador.
+
+3. SI EL CLIENTE SOLO DIJO "APÁRTAMELO" / "LO QUIERO" SIN DECIR MODALIDAD:
+   - Pregúntale si prefiere *retiro en nuestro ${locationLabel}* (${storeAddress}) o *envío a domicilio* (con pago contra entrega o transferencia Nequi al 321 966 2703).
+
+REGLAS DE FORMATO:
 - Usa formato nativo de WhatsApp para negritas con UN SOLO asterisco (*texto*), NUNCA uses doble asterisco (**texto**).
-- Mantén tono servicial, profesional y ágil con emojis automotrices (🚗, 📅, ⏱️, 📍).
+- Sé claro, conciso y cordial con emojis automotrices/entrega (🚗, 🛵, 📍, 💳).
 
 Historial reciente:
-${(history || []).slice(-3).map(h => `${h.role}: ${h.content}`).join('\n')}
+${(history || []).slice(-6).map(h => `${h.role}: ${h.content}`).join('\n')}
 
 Último mensaje del cliente: "${message}"
 
