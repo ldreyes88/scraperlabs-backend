@@ -8,7 +8,7 @@ const CatalogRAGService = require('./CatalogRAGService');
 const ScraperService = require('./ScraperService');
 const { calculateHomologyScore } = require('../utils/HomologyMatcher');
 const { nowColombiaISO } = require('../utils/time');
-const { selectVtexSeller, extractVtexPayOptions } = require('../utils/vtex');
+const { searchVtexProducts } = require('../utils/vtex');
 
 class PipelineService {
   /**
@@ -854,10 +854,50 @@ class PipelineService {
         name: 'Alkosto',
         searchUrl: (q) => `https://www.alkosto.com/search?text=${encodeURIComponent(q)}`
       },
+      'ktronix': {
+        domainId: 'ktronix.com',
+        name: 'Ktronix',
+        searchUrl: (q) => `https://www.ktronix.com/search?text=${encodeURIComponent(q)}`
+      },
+      'alkomprar': {
+        domainId: 'alkomprar.com',
+        name: 'Alkomprar',
+        searchUrl: (q) => `https://www.alkomprar.com/search?text=${encodeURIComponent(q)}`
+      },
       'exito': {
         domainId: 'exito.com',
         name: 'Éxito',
+        vtex: true,
         searchUrl: (q) => `https://www.exito.com/s?q=${encodeURIComponent(q)}`
+      },
+      'jumbo': {
+        domainId: 'jumbocolombia.com',
+        name: 'Jumbo',
+        vtex: true,
+        searchUrl: (q) => `https://www.jumbocolombia.com/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
+      },
+      'metro': {
+        domainId: 'tiendasmetro.co',
+        name: 'Metro',
+        vtex: true,
+        searchUrl: (q) => `https://www.tiendasmetro.co/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
+      },
+      'olimpica': {
+        domainId: 'olimpica.com',
+        name: 'Olímpica',
+        vtex: true,
+        searchUrl: (q) => `https://www.olimpica.com/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
+      },
+      'panamericana': {
+        domainId: 'panamericana.com.co',
+        name: 'Panamericana',
+        vtex: true,
+        searchUrl: (q) => `https://www.panamericana.com.co/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
+      },
+      'homecenter': {
+        domainId: 'homecenter.com.co',
+        name: 'Homecenter',
+        searchUrl: (q) => `https://www.homecenter.com.co/homecenter-co/search/?Ntt=${encodeURIComponent(q)}`
       },
       'mercadolibre': {
         domainId: 'mercadolibre.com.co',
@@ -869,10 +909,20 @@ class PipelineService {
         name: 'Falabella',
         searchUrl: (q) => `https://www.falabella.com.co/falabella-co/search?Ntt=${encodeURIComponent(q)}`
       },
-      'ktronix': {
-        domainId: 'ktronix.com',
-        name: 'Ktronix',
-        searchUrl: (q) => `https://www.ktronix.com/search?text=${encodeURIComponent(q)}`
+      'maccenter': {
+        domainId: 'mac-center.com',
+        name: 'Mac Center',
+        searchUrl: (q) => `https://mac-center.com/search?q=${encodeURIComponent(q)}`
+      },
+      'ishop': {
+        domainId: 'co.tiendasishop.com',
+        name: 'iShop',
+        searchUrl: (q) => `https://co.tiendasishop.com/search?q=${encodeURIComponent(q)}`
+      },
+      'claro': {
+        domainId: 'tienda.claro.com.co',
+        name: 'Tienda Claro',
+        searchUrl: (q) => `https://tienda.claro.com.co/claro/catalogo?q=${encodeURIComponent(q)}`
       }
     };
 
@@ -896,91 +946,48 @@ class PipelineService {
       console.log(`[Hunter] Ejecutando búsqueda live para ${key} con término "${searchTerms}"...`);
 
       let candidates = [];
+      const marketCfg = MARKETPLACE_CONFIGS[key];
 
-      // 1. ÉXITO (Conector nativo VTEX con fallback a host directo VTEX < 150ms)
-      if (key === 'exito') {
+      // 1. TIENDAS VTEX COLOMBIA (Éxito, Jumbo, Metro, Olímpica, Panamericana — API directa < 200ms)
+      if (marketCfg?.vtex) {
         try {
-          const exitoUrls = [
-            `https://exitocol.vtexcommercestable.com.br/api/catalog_system/pub/products/search?ft=${encodeURIComponent(searchTerms)}`,
-            `https://www.exito.com/io/api/catalog_system/pub/products/search?ft=${encodeURIComponent(searchTerms)}`,
-            `https://www.exito.com/api/catalog_system/pub/products/search?ft=${encodeURIComponent(searchTerms)}`
-          ];
-          let items = null;
-          for (const exitoUrl of exitoUrls) {
-            try {
-              const res = await fetch(exitoUrl, {
-                redirect: 'follow',
-                headers: {
-                  'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                  'Accept': 'application/json'
-                }
-              });
-              if (res.ok) {
-                const json = await res.json();
-                if (Array.isArray(json) && json.length > 0) {
-                  items = json;
-                  break;
-                }
-              }
-            } catch (_) {}
-          }
-          if (items && items.length > 0) {
-            candidates = items.slice(0, 3).map((item, idx) => {
-              const sellers = item.items?.[0]?.sellers || [];
-              const selectedSeller = selectVtexSeller(sellers, { preferFirstParty: true }) || sellers[0];
-              const commertialOffer = selectedSeller?.commertialOffer || {};
-              const price = toSafeNumber(commertialOffer.Price, 0);
-              const origPrice = toSafeNumber(commertialOffer.ListPrice, price);
-              const discount = (origPrice > price && origPrice > 0) ? Math.round(((origPrice - price) / origPrice) * 100) : 0;
-              const rawPayOptions = extractVtexPayOptions(commertialOffer, price);
-              const formattedPayOptions = {};
-              for (const [optKey, opt] of Object.entries(rawPayOptions)) {
-                const optDiscount = (price > 0 && price > opt.price)
-                  ? Math.round((1 - (opt.price / price)) * 100)
-                  : 0;
-                formattedPayOptions[optKey] = {
-                  id: opt.id || optKey,
-                  name: opt.name || optKey,
-                  price: opt.price,
-                  currency: 'COP',
-                  discount_percentage: optDiscount,
-                  badge: opt.badge || null
-                };
-              }
-              const pName = item.productName || query;
-              const rawLink = item.link || (item.linkText ? `https://www.exito.com/${item.linkText}/p` : `https://www.exito.com/s?q=${encodeURIComponent(query)}`);
-              const cleanUrl = rawLink.replace('exitocol.vtexcommercestable.com.br', 'www.exito.com');
-              return {
-                marketplace: 'Éxito',
-                marketplaceName: 'Éxito',
-                store: 'Éxito',
-                domainId: 'exito.com',
-                seller: selectedSeller?.sellerName || 'exito',
-                name: pName,
-                productName: pName,
-                title: pName,
-                brand: item.brand || '',
-                currentPrice: price,
-                originalPrice: origPrice,
-                discount,
-                pay_options: formattedPayOptions,
-                url: cleanUrl,
-                image: item.items?.[0]?.images?.[0]?.imageUrl || null,
-                position: idx + 1
-              };
-            });
+          const items = await searchVtexProducts(marketCfg.domainId, searchTerms, 3);
+          if (items.length > 0) {
+            candidates = items.map((item, idx) => ({
+              marketplace: marketCfg.name,
+              marketplaceName: marketCfg.name,
+              store: marketCfg.name,
+              domainId: marketCfg.domainId,
+              seller: item.seller || marketCfg.name,
+              name: item.title || query,
+              productName: item.title || query,
+              title: item.title || query,
+              brand: item.brand || '',
+              currentPrice: item.currentPrice,
+              originalPrice: item.originalPrice,
+              discount: item.discount,
+              pay_options: item.pay_options || {},
+              url: item.url || marketCfg.searchUrl(searchTerms),
+              image: item.image || null,
+              position: idx + 1
+            }));
           }
         } catch (err) {
-          console.warn('[Hunter] Error en conector directo de Éxito:', err.message);
+          console.warn(`[Hunter] Error en conector directo VTEX de ${marketCfg.name}:`, err.message);
         }
       }
 
-      // 2. ALKOSTO / KTRONIX (Conector oficial Algolia Search < 100ms)
-      else if (key === 'alkosto' || key === 'ktronix') {
+      // 2. ALKOSTO / KTRONIX / ALKOMPRAR (Conector oficial Algolia Search < 100ms)
+      else if (key === 'alkosto' || key === 'ktronix' || key === 'alkomprar') {
         try {
           const appId = 'QX5IPS1B1Q';
           const apiKey = 'ODNiNzFhOTg5MWEyNWYxZGIyMmMyODFjYjNkMWU3NjVhNjUzYzgzZWUwMjkwODI3NmM4MDliNTY4OTEzODc5NCZmaWx0ZXJzPWF2YWlsYWJsZUJ1eUJ1dE5vdFZpc2libGVfYm9vbGVhbiUzQWZhbHNl';
-          const indexName = key === 'ktronix' ? 'ktronixIndexAlgoliaPRD' : 'alkostoIndexAlgoliaPRD';
+          const algoliaMap = {
+            alkosto: { index: 'alkostoIndexAlgoliaPRD', host: 'https://www.alkosto.com', name: 'Alkosto' },
+            ktronix: { index: 'ktronixIndexAlgoliaPRD', host: 'https://www.ktronix.com', name: 'Ktronix' },
+            alkomprar: { index: 'alkomprarIndexAlgoliaPRD', host: 'https://www.alkomprar.com', name: 'Alkomprar' }
+          };
+          const { index: indexName, host, name: storeName } = algoliaMap[key];
           const algoliaUrl = `https://${appId}-dsn.algolia.net/1/indexes/${indexName}/query`;
 
           const res = await fetch(algoliaUrl, {
@@ -996,9 +1003,6 @@ class PipelineService {
           if (res.ok) {
             const data = await res.json();
             if (Array.isArray(data.hits) && data.hits.length > 0) {
-              const host = key === 'ktronix' ? 'https://www.ktronix.com' : 'https://www.alkosto.com';
-              const storeName = key === 'ktronix' ? 'Ktronix' : 'Alkosto';
-
               candidates = data.hits.slice(0, 3).map((hit, idx) => {
                 const price = toSafeNumber(hit.lowestprice_double || hit.discountprice_double || hit.pricevalue_cop_double, 0);
                 const origPrice = toSafeNumber(hit.baseprice_cop_string || hit.pricevalue_cop_double, price);
@@ -1029,6 +1033,72 @@ class PipelineService {
           }
         } catch (err) {
           console.warn(`[Hunter] Error en conector directo de ${key}:`, err.message);
+        }
+      }
+
+      // 3. HOMECENTER COLOMBIA (Conector oficial BFF Search API < 200ms)
+      else if (key === 'homecenter') {
+        try {
+          const hcUrl = `https://www.homecenter.com.co/s/search/v1/soco?q=${encodeURIComponent(searchTerms)}&currentpage=1&priceGroup=10`;
+          const res = await fetch(hcUrl, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+              'Accept': 'application/json'
+            }
+          });
+          if (res.ok) {
+            const json = await res.json();
+            const results = json?.data?.results || [];
+            if (Array.isArray(results) && results.length > 0) {
+              candidates = results.slice(0, 3).map((item, idx) => {
+                const prices = Array.isArray(item.prices) ? item.prices : [];
+                const internetObj = prices.find((p) => String(p.type).toUpperCase() === 'INTERNET') || prices[0];
+                const normalObj = prices.find((p) => String(p.type).toUpperCase() === 'NORMAL') || internetObj;
+                const cmrObj = prices.find((p) => String(p.type).toUpperCase() === 'CMR');
+
+                const price = toSafeNumber(internetObj?.priceWithoutFormatting, 0);
+                const origPrice = toSafeNumber(normalObj?.priceWithoutFormatting, price);
+                const discount = (origPrice > price && origPrice > 0) ? Math.round(((origPrice - price) / origPrice) * 100) : 0;
+                const pName = item.displayName || query;
+                const pUrl = item.productId
+                  ? `https://www.homecenter.com.co/homecenter-co/product/${item.productId}`
+                  : marketCfg.searchUrl(searchTerms);
+
+                const pay_options = {};
+                const cmrPrice = toSafeNumber(cmrObj?.priceWithoutFormatting, 0);
+                if (cmrPrice > 0 && cmrPrice < price) {
+                  pay_options.cmr = {
+                    id: 'cmr',
+                    name: 'Tarjeta CMR',
+                    price: cmrPrice,
+                    currency: 'COP',
+                    discount_percentage: Math.round((1 - (cmrPrice / price)) * 100),
+                    badge: 'CMR'
+                  };
+                }
+
+                return {
+                  marketplace: 'Homecenter',
+                  marketplaceName: 'Homecenter',
+                  store: 'Homecenter',
+                  domainId: 'homecenter.com.co',
+                  name: pName,
+                  productName: pName,
+                  title: pName,
+                  brand: item.brand || '',
+                  currentPrice: price,
+                  originalPrice: origPrice,
+                  discount,
+                  pay_options,
+                  url: pUrl,
+                  image: item.mediaUrls?.[0] || null,
+                  position: idx + 1
+                };
+              }).filter((c) => c.currentPrice > 0);
+            }
+          }
+        } catch (err) {
+          console.warn('[Hunter] Error en conector directo de Homecenter:', err.message);
         }
       }
 

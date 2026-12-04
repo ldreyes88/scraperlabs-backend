@@ -1,10 +1,86 @@
 // scraperlab-backend/src/utils/vtex.js
 
 /**
- * Helpers reutilizables para tiendas VTEX / FastStore (ej: exito.com)
+ * Helpers reutilizables para tiendas VTEX / FastStore en Colombia:
+ * - exito.com, jumbocolombia.com (tiendasjumbo.co), tiendasmetro.co, olimpica.com, panamericana.com.co
  * - Selección de vendedor alineada con la tienda (prioriza vendedor propio sellerId="1" con stock)
  * - Extracción de opciones de pago (pay_options) desde PromotionTeasers / teasers
+ * - Fast-path directo al Catalog API de VTEX (evita Cloudflare y Chromium en AWS Lambda)
  */
+
+const VTEX_STORES = {
+  'exito.com': {
+    domainId: 'exito.com',
+    name: 'Éxito',
+    apiBases: [
+      'https://exitocol.vtexcommercestable.com.br',
+      'https://www.exito.com/io',
+      'https://www.exito.com'
+    ],
+    publicHost: 'https://www.exito.com',
+    preferFirstParty: true
+  },
+  'jumbocolombia.com': {
+    domainId: 'jumbocolombia.com',
+    name: 'Jumbo',
+    apiBases: [
+      'https://www.jumbocolombia.com',
+      'https://jumbocolombiaio.vtexcommercestable.com.br'
+    ],
+    publicHost: 'https://www.jumbocolombia.com',
+    preferFirstParty: true
+  },
+  'tiendasjumbo.co': {
+    domainId: 'jumbocolombia.com',
+    name: 'Jumbo',
+    apiBases: [
+      'https://www.jumbocolombia.com',
+      'https://jumbocolombiaio.vtexcommercestable.com.br'
+    ],
+    publicHost: 'https://www.jumbocolombia.com',
+    preferFirstParty: true
+  },
+  'jumbo.com.co': {
+    domainId: 'jumbocolombia.com',
+    name: 'Jumbo',
+    apiBases: [
+      'https://www.jumbocolombia.com',
+      'https://jumbocolombiaio.vtexcommercestable.com.br'
+    ],
+    publicHost: 'https://www.jumbocolombia.com',
+    preferFirstParty: true
+  },
+  'tiendasmetro.co': {
+    domainId: 'tiendasmetro.co',
+    name: 'Metro',
+    apiBases: [
+      'https://metrocolombiafood.vtexcommercestable.com.br',
+      'https://www.tiendasmetro.co'
+    ],
+    publicHost: 'https://www.tiendasmetro.co',
+    preferFirstParty: true
+  },
+  'olimpica.com': {
+    domainId: 'olimpica.com',
+    name: 'Olímpica',
+    apiBases: [
+      'https://www.olimpica.com',
+      'https://olimpica.vtexcommercestable.com.br'
+    ],
+    publicHost: 'https://www.olimpica.com',
+    preferFirstParty: true
+  },
+  'panamericana.com.co': {
+    domainId: 'panamericana.com.co',
+    name: 'Panamericana',
+    apiBases: [
+      'https://www.panamericana.com.co',
+      'https://panamericana.vtexcommercestable.com.br'
+    ],
+    publicHost: 'https://www.panamericana.com.co',
+    preferFirstParty: true
+  }
+};
 
 function toSafeNumber(val, fallback = 0) {
   const n = Number(val);
@@ -12,15 +88,29 @@ function toSafeNumber(val, fallback = 0) {
 }
 
 /**
- * Selecciona el vendedor principal que muestra la tienda VTEX (ej: exito.com).
- * En exito.com (FastStore), cuando el vendedor propio (sellerId === "1", "exito")
- * tiene stock y precio válido, la página de producto lo muestra como vendedor
- * predeterminado por encima de vendedores terceros (3P marketplace), aunque la API
- * pública de catálogo VTEX a veces ordene primero al vendedor 3P más barato.
- *
- * @param {Array} sellers - Arreglo de vendedores VTEX
- * @param {Object} options - { preferFirstParty: boolean }
- * @returns {Object|null}
+ * Resuelve la configuración VTEX para un domainId o una URL.
+ */
+function getVtexStoreConfig(domainOrUrl = '') {
+  if (!domainOrUrl) return null;
+  const raw = String(domainOrUrl).toLowerCase().trim();
+
+  if (VTEX_STORES[raw]) return VTEX_STORES[raw];
+
+  try {
+    const host = new URL(raw.startsWith('http') ? raw : `https://${raw}`).hostname.replace(/^www\./, '');
+    if (VTEX_STORES[host]) return VTEX_STORES[host];
+    for (const [key, cfg] of Object.entries(VTEX_STORES)) {
+      if (host === key || host.endsWith(`.${key}`)) return cfg;
+    }
+  } catch (_) {}
+
+  return null;
+}
+
+/**
+ * Selecciona el vendedor principal que muestra la tienda VTEX.
+ * Cuando el vendedor propio (sellerId === "1") tiene stock y precio válido,
+ * se prioriza sobre vendedores terceros (3P marketplace).
  */
 function selectVtexSeller(sellers = [], options = {}) {
   if (!Array.isArray(sellers) || sellers.length === 0) return null;
@@ -39,7 +129,6 @@ function selectVtexSeller(sellers = [], options = {}) {
     return toSafeNumber(co.Price ?? co.price ?? co.spotPrice, 0) > 0;
   };
 
-  // 1. Priorizar vendedor propio (sellerId === "1") si tiene stock y precio
   if (preferFirstParty) {
     const firstParty = sellers.find(
       (s) => String(s?.sellerId) === '1' && hasValidOffer(s)
@@ -47,22 +136,15 @@ function selectVtexSeller(sellers = [], options = {}) {
     if (firstParty) return firstParty;
   }
 
-  // 2. Vendedor marcado como sellerDefault con stock y precio
   const defaultSeller = sellers.find((s) => s?.sellerDefault && hasValidOffer(s));
   if (defaultSeller) return defaultSeller;
 
-  // 3. Primer vendedor con stock y precio
   const availableSeller = sellers.find(hasValidOffer);
   if (availableSeller) return availableSeller;
 
-  // 4. Fallback: cualquier vendedor con precio > 0 o el primero de la lista
   return sellers.find(hasPrice) || sellers[0];
 }
 
-/**
- * Normaliza los parámetros de un teaser VTEX (soporta camelCase FastStore,
- * PascalCase Catalog API y formato k__BackingField).
- */
 function getTeaserParams(section) {
   if (!section || typeof section !== 'object') return [];
   const rawParams =
@@ -78,9 +160,6 @@ function getTeaserParams(section) {
   }));
 }
 
-/**
- * Clasifica un teaser VTEX en una opción de pago normalizada (id, name, badge).
- */
 function classifyVtexPaymentMethod(teaserName = '', conditionParams = []) {
   const lowerName = String(teaserName).toLowerCase();
   const paymentMethodParam = conditionParams.find(
@@ -91,25 +170,24 @@ function classifyVtexPaymentMethod(teaserName = '', conditionParams = []) {
   );
   const pmId = paymentMethodParam?.value || '';
 
-  // 1. CrediÉxito (PaymentMethodId 1050 o nombre crediexito)
   if (lowerName.includes('crediexito') || pmId === '1050') {
     return { id: 'crediexito', name: 'CrediÉxito', badge: 'CrediÉxito' };
   }
-
-  // 2. Addi (PaymentMethodId 102 o nombre addi)
   if (lowerName.includes('addi') || pmId === '102') {
     return { id: 'addi', name: 'Addi', badge: 'Addi' };
   }
-
-  // 3. Tarjeta Éxito / Carulla / Tuya (exito1, tarjeta_exito, RestrictionsBins)
+  if (lowerName.includes('cencosud') || lowerName.includes('scotiabank')) {
+    return { id: 'tarjeta_cencosud', name: 'Tarjeta Cencosud', badge: 'Cencosud' };
+  }
+  if (lowerName.includes('olimpica') || lowerName.includes('serfinanza')) {
+    return { id: 'tarjeta_olimpica', name: 'Tarjeta Olímpica', badge: 'Tarjeta Olímpica' };
+  }
   if (
     /exito1|tarjeta[_-]?exito|tuya|carulla/.test(lowerName) ||
     Boolean(binsParam?.value)
   ) {
     return { id: 'tarjeta_exito', name: 'Tarjeta Éxito', badge: 'Tarjeta Éxito' };
   }
-
-  // 4. Otros medios conocidos en Colombia
   if (lowerName.includes('sistecredito')) {
     return { id: 'sistecredito', name: 'Sistecrédito', badge: 'Sistecrédito' };
   }
@@ -125,8 +203,6 @@ function classifyVtexPaymentMethod(teaserName = '', conditionParams = []) {
   if (/(^|[_-])pse([_-]|$)/.test(lowerName)) {
     return { id: 'pse', name: 'PSE', badge: 'PSE' };
   }
-
-  // 5. Fallback genérico si tiene PaymentMethodId explícito
   if (pmId) {
     const rawLabel = teaserName.split('_')[0] || `Medio ${pmId}`;
     const label = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
@@ -137,13 +213,7 @@ function classifyVtexPaymentMethod(teaserName = '', conditionParams = []) {
 }
 
 /**
- * Extrae opciones de pago (pay_options) a partir del objeto commertialOffer de VTEX.
- * Soporta descuentos por tabla promocional (PromotionalPriceTableItemsDiscount),
- * descuentos nominales (NominalDiscount) y descuentos porcentuales (PercentualDiscount).
- *
- * @param {Object} commertialOffer - Objeto commertialOffer de un vendedor VTEX
- * @param {number|null} currentPriceOverride - Precio actual de referencia opcional
- * @returns {Object} Mapa { [id]: { id, name, price, badge } }
+ * Extrae opciones de pago (pay_options) desde commertialOffer de VTEX.
  */
 function extractVtexPayOptions(commertialOffer = {}, currentPriceOverride = null) {
   const options = {};
@@ -191,7 +261,6 @@ function extractVtexPayOptions(commertialOffer = {}, currentPriceOverride = null
 
     let computedPrice = 0;
 
-    // 1. PromotionalPriceTableItemsDiscount: descuento sobre PriceWithoutDiscount / ListPrice
     const tableDiscountParam = effectParams.find(
       (p) => p.name.toLowerCase() === 'promotionalpricetableitemsdiscount'
     );
@@ -203,7 +272,6 @@ function extractVtexPayOptions(commertialOffer = {}, currentPriceOverride = null
       }
     }
 
-    // 2. NominalDiscount: descuento fijo sobre el precio actual
     if (computedPrice <= 0) {
       const nominalParam = effectParams.find(
         (p) => p.name.toLowerCase() === 'nominaldiscount'
@@ -216,7 +284,6 @@ function extractVtexPayOptions(commertialOffer = {}, currentPriceOverride = null
       }
     }
 
-    // 3. PercentualDiscount: descuento porcentual sobre el precio actual
     if (computedPrice <= 0) {
       const pctParam = effectParams.find(
         (p) => p.name.toLowerCase() === 'percentualdiscount'
@@ -229,7 +296,6 @@ function extractVtexPayOptions(commertialOffer = {}, currentPriceOverride = null
       }
     }
 
-    // Solo incluir si el precio calculado es válido y menor al precio estándar actual
     if (computedPrice > 0 && (currentPrice <= 0 || computedPrice < currentPrice)) {
       const existing = options[paymentMeta.id];
       if (!existing || computedPrice < existing.price) {
@@ -247,21 +313,125 @@ function extractVtexPayOptions(commertialOffer = {}, currentPriceOverride = null
 }
 
 /**
- * Obtiene los datos completos de un producto de exito.com directamente desde
- * el endpoint público de catálogo VTEX (sin pasar por Cloudflare ni Chromium).
- *
- * @param {string} url - URL de detalle en exito.com (ej: https://www.exito.com/.../p)
- * @returns {Promise<Object|null>}
+ * Normaliza un producto crudo del Catalog API de VTEX al formato estándar de ScraperLabs.
  */
-async function fetchExitoProductByUrl(url) {
+function normalizeVtexProduct(product, storeCfg, options = {}) {
+  if (!product || typeof product !== 'object') return null;
+
+  const { skuId = null, originalUrl = null } = options;
+  const items = Array.isArray(product.items) ? product.items : [];
+  const targetItem = (skuId && items.find((i) => String(i.itemId) === String(skuId))) || items[0];
+  if (!targetItem) return null;
+
+  const sellers = Array.isArray(targetItem.sellers) ? targetItem.sellers : [];
+  const selectedSeller = selectVtexSeller(sellers, { preferFirstParty: storeCfg.preferFirstParty !== false });
+  const co = selectedSeller?.commertialOffer || {};
+
+  const currentPrice = toSafeNumber(co.Price ?? co.spotPrice, 0);
+  const originalPrice = toSafeNumber(co.ListPrice ?? co.PriceWithoutDiscount, currentPrice);
+  const finalOriginal = originalPrice >= currentPrice ? originalPrice : currentPrice;
+  const discount = (finalOriginal > currentPrice && finalOriginal > 0)
+    ? Math.round(((finalOriginal - currentPrice) / finalOriginal) * 100)
+    : 0;
+
+  const rawPayOptions = extractVtexPayOptions(co, currentPrice);
+  const pay_options = {};
+  for (const [optKey, opt] of Object.entries(rawPayOptions)) {
+    const optDiscount = (currentPrice > 0 && currentPrice > opt.price)
+      ? Math.round((1 - (opt.price / currentPrice)) * 100)
+      : 0;
+    pay_options[optKey] = {
+      id: opt.id || optKey,
+      name: opt.name || optKey,
+      price: opt.price,
+      currency: 'COP',
+      discount_percentage: optDiscount,
+      badge: opt.badge || null
+    };
+  }
+
+  const productUrl = originalUrl || (product.linkText
+    ? `${storeCfg.publicHost}/${product.linkText}/p`
+    : (product.link || '').replace(/https?:\/\/[^/]+/, storeCfg.publicHost));
+
+  return {
+    title: product.productName || targetItem.nameComplete || targetItem.name || '',
+    brand: product.brand || '',
+    currentPrice,
+    originalPrice: finalOriginal,
+    discount,
+    image: targetItem.images?.[0]?.imageUrl || '',
+    seller: selectedSeller?.sellerName || storeCfg.name,
+    pay_options,
+    url: productUrl,
+    availability: toSafeNumber(co.AvailableQuantity, 0) > 0
+  };
+}
+
+/**
+ * Obtiene un producto por su URL de detalle (/p) directamente desde el Catalog API de VTEX.
+ */
+async function fetchVtexProductByUrl(url) {
+  const storeCfg = getVtexStoreConfig(url);
+  if (!storeCfg) return null;
+
   try {
     const parsed = new URL(url);
     const pathname = parsed.pathname.replace(/\/+$/, '');
     if (!pathname.endsWith('/p')) return null;
 
     const skuId = parsed.searchParams.get('skuId');
-    const apiUrl = `https://exitocol.vtexcommercestable.com.br/api/catalog_system/pub/products/search${pathname}`;
 
+    for (const apiBase of storeCfg.apiBases) {
+      const apiUrl = `${apiBase}/api/catalog_system/pub/products/search${pathname}`;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+      try {
+        const res = await fetch(apiUrl, {
+          signal: controller.signal,
+          redirect: 'follow',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'Accept': 'application/json'
+          }
+        });
+
+        if (!res.ok) continue;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('json')) continue;
+
+        const data = await res.json();
+        if (!Array.isArray(data) || data.length === 0) continue;
+
+        const normalized = normalizeVtexProduct(data[0], storeCfg, { skuId, originalUrl: url });
+        if (normalized && normalized.currentPrice > 0) {
+          return normalized;
+        }
+      } catch (_) {
+        // Intentar siguiente host VTEX
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }
+    return null;
+  } catch (err) {
+    console.warn(`[VTEX] Fallback directo falló para ${url}:`, err.message);
+    return null;
+  }
+}
+
+/**
+ * Busca productos en una tienda VTEX directamente por Catalog API (< 200ms).
+ */
+async function searchVtexProducts(domainOrUrl, query, limit = 5) {
+  const storeCfg = getVtexStoreConfig(domainOrUrl);
+  if (!storeCfg || !query) return [];
+
+  const maxTo = Math.max(0, Math.min(Number(limit) || 5, 20) - 1);
+
+  for (const apiBase of storeCfg.apiBases) {
+    const apiUrl = `${apiBase}/api/catalog_system/pub/products/search?ft=${encodeURIComponent(query)}&_from=0&_to=${maxTo}`;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 12000);
 
@@ -275,46 +445,33 @@ async function fetchExitoProductByUrl(url) {
         }
       });
 
-      if (!res.ok) return null;
+      if (!res.ok) continue;
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('json')) continue;
+
       const data = await res.json();
-      if (!Array.isArray(data) || data.length === 0) return null;
+      if (!Array.isArray(data) || data.length === 0) continue;
 
-      const product = data[0];
-      const items = Array.isArray(product.items) ? product.items : [];
-      const targetItem = (skuId && items.find((i) => String(i.itemId) === String(skuId))) || items[0];
-      if (!targetItem) return null;
-
-      const sellers = Array.isArray(targetItem.sellers) ? targetItem.sellers : [];
-      const selectedSeller = selectVtexSeller(sellers, { preferFirstParty: true });
-      const co = selectedSeller?.commertialOffer || {};
-
-      const currentPrice = toSafeNumber(co.Price ?? co.spotPrice, 0);
-      const originalPrice = toSafeNumber(co.ListPrice ?? co.PriceWithoutDiscount, currentPrice);
-      if (currentPrice <= 0) return null;
-
-      const pay_options = extractVtexPayOptions(co, currentPrice);
-      const image = targetItem.images?.[0]?.imageUrl || '';
-
-      return {
-        title: product.productName || targetItem.nameComplete || targetItem.name || '',
-        currentPrice,
-        originalPrice: originalPrice >= currentPrice ? originalPrice : currentPrice,
-        image,
-        seller: selectedSeller?.sellerName || 'exito',
-        pay_options,
-        url
-      };
+      return data
+        .slice(0, Number(limit) || 5)
+        .map((p) => normalizeVtexProduct(p, storeCfg))
+        .filter((p) => p && p.currentPrice > 0);
+    } catch (_) {
+      // Intentar siguiente host VTEX
     } finally {
       clearTimeout(timeoutId);
     }
-  } catch (err) {
-    console.warn(`[VTEX] Fallback directo falló para ${url}:`, err.message);
-    return null;
   }
+
+  return [];
 }
 
 module.exports = {
+  VTEX_STORES,
+  getVtexStoreConfig,
   selectVtexSeller,
   extractVtexPayOptions,
-  fetchExitoProductByUrl
+  fetchVtexProductByUrl,
+  fetchExitoProductByUrl: fetchVtexProductByUrl,
+  searchVtexProducts
 };

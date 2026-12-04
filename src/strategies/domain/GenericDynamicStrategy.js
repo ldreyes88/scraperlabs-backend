@@ -2,7 +2,7 @@
 
 const BaseDomainStrategy = require('./BaseDomainStrategy');
 const cheerio = require('cheerio');
-const { fetchExitoProductByUrl } = require('../../utils/vtex');
+const { getVtexStoreConfig, fetchVtexProductByUrl, searchVtexProducts } = require('../../utils/vtex');
 
 /**
  * Estrategia Genérica que depende 100% de la configuración en Base de Datos.
@@ -15,17 +15,60 @@ class GenericDynamicStrategy extends BaseDomainStrategy {
     let method = `DB-Dynamic-${scrapeType}`;
     
     try {
-      // 0. Fast-path VTEX directo para detalle de exito.com (evita Cloudflare en AWS Lambda y trae pay_options exactos en <200ms)
-      if (scrapeType === 'detail' && (domainConfig.domainId === 'exito.com' || /exito\.com/i.test(url))) {
-        const vtexData = await fetchExitoProductByUrl(url);
-        if (vtexData && vtexData.currentPrice > 0) {
-          return this.formatResponse({
-            success: true,
-            marketplace: domainConfig.domainId || 'exito.com',
-            method: `${method}+VTEX-Direct`,
-            url,
-            details: { ...vtexData, countryCode: domainConfig.countryCode || 'CO' }
-          });
+      // 0. Fast-path VTEX directo para tiendas VTEX soportadas (Éxito, Jumbo, Metro, Olímpica, Panamericana)
+      // Evita Cloudflare y Chromium en AWS Lambda, responde en <200ms con vendedor propio y pay_options.
+      const vtexStore = getVtexStoreConfig(domainConfig.domainId || url);
+      if (vtexStore) {
+        if (scrapeType === 'detail') {
+          const vtexData = await fetchVtexProductByUrl(url);
+          if (vtexData && vtexData.currentPrice > 0) {
+            return this.formatResponse({
+              success: true,
+              marketplace: domainConfig.domainId || vtexStore.domainId,
+              method: `${method}+VTEX-Direct`,
+              url,
+              details: { ...vtexData, countryCode: domainConfig.countryCode || 'CO' }
+            });
+          }
+        } else if (scrapeType === 'search' || scrapeType === 'searchSpecific') {
+          let searchQuery = '';
+          try {
+            const u = new URL(url);
+            searchQuery = u.searchParams.get('q') || u.searchParams.get('ft') || u.searchParams.get('_q') || '';
+            if (!searchQuery) {
+              const seg = u.pathname.replace(/^\/+|\/+$/g, '').split('/')[0];
+              if (seg && seg !== 's' && seg !== 'busca') searchQuery = decodeURIComponent(seg);
+            }
+          } catch (_) {}
+
+          if (searchQuery) {
+            const limit = Number(domainConfig.limit || domainConfig.maxResults || 3);
+            const vtexResults = await searchVtexProducts(vtexStore.domainId, searchQuery, limit);
+            if (vtexResults.length > 0) {
+              if (scrapeType === 'searchSpecific') {
+                const top = vtexResults[0];
+                return this.formatSearchSpecificResponse({
+                  success: true,
+                  marketplace: domainConfig.domainId || vtexStore.domainId,
+                  currentPrice: top.currentPrice,
+                  originalPrice: top.originalPrice,
+                  title: top.title,
+                  image: top.image,
+                  productUrl: top.url,
+                  method: `${method}+VTEX-Direct`,
+                  url,
+                  details: { ...top, countryCode: domainConfig.countryCode || 'CO' }
+                });
+              }
+              return this.formatSearchResponse({
+                success: true,
+                marketplace: domainConfig.domainId || vtexStore.domainId,
+                results: vtexResults,
+                method: 'DB-Dynamic-Search+VTEX-Direct',
+                url
+              });
+            }
+          }
         }
       }
 
@@ -197,8 +240,13 @@ class GenericDynamicStrategy extends BaseDomainStrategy {
         }
       }
 
+      // Normalizar imagen si viene como objeto (ej: Homecenter __NEXT_DATA__ mediaList/images)
+      if (extractedData.image && typeof extractedData.image === 'object') {
+        extractedData.image = extractedData.image.url || extractedData.image.src || extractedData.image.imageUrl || '';
+      }
+
       // Limpieza de duplicación de protocolo en imágenes
-      if (extractedData.image && extractedData.image.includes('https://') && extractedData.image.indexOf('https://') !== extractedData.image.lastIndexOf('https://')) {
+      if (typeof extractedData.image === 'string' && extractedData.image.includes('https://') && extractedData.image.indexOf('https://') !== extractedData.image.lastIndexOf('https://')) {
         extractedData.image = extractedData.image.slice(extractedData.image.lastIndexOf('https://'));
       }
 
@@ -252,10 +300,22 @@ class GenericDynamicStrategy extends BaseDomainStrategy {
       }
 
       const item = $(el);
+      const extractSearchPrice = (sel) => {
+        if (!sel) return '';
+        const found = item.find(sel).first();
+        if (!found.length) return '';
+        return (
+          found.attr('data-internet-price') ||
+          found.attr('data-event-price') ||
+          found.attr('data-normal-price') ||
+          found.attr('data-price') ||
+          found.text().trim()
+        );
+      };
       const row = {
         title: selectors.titleSelector ? item.find(selectors.titleSelector).first().text().trim() : '',
-        currentPrice: selectors.priceSelector ? item.find(selectors.priceSelector).first().text().trim() : '',
-        originalPrice: selectors.originalPriceSelector ? item.find(selectors.originalPriceSelector).first().text().trim() : '',
+        currentPrice: extractSearchPrice(selectors.priceSelector),
+        originalPrice: extractSearchPrice(selectors.originalPriceSelector),
         image: selectors.imageSelector ? (item.find(selectors.imageSelector).attr('src') || item.find(selectors.imageSelector).attr('data-src')) : '',
         url: selectors.urlSelector ? item.find(selectors.urlSelector).attr('href') : ''
       };
