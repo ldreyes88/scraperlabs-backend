@@ -1,31 +1,25 @@
 // scripts/ingest-caribe-partes.js
+require('dotenv').config();
 const fs = require('fs');
-const readline = require('readline');
 const path = require('path');
 const CaribePartesRepository = require('../src/repositories/CaribePartesRepository');
 
-const CSV_PATH = process.env.CSV_PATH || '/Users/ldreyes/Downloads/bd-inventario-caribe-partes.csv';
-
-function normalizeText(text) {
-  if (!text) return '';
-  return text.toLowerCase()
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .trim();
-}
+const DEFAULT_CSV = path.join(__dirname, '../data/BD CARIBE PARTES.csv');
+const CSV_PATH = process.env.CSV_PATH || DEFAULT_CSV;
+const CATALOG_ID = process.env.CATALOG_ID || 'caribe-partes';
 
 function parsePrice(raw) {
   if (!raw) return 0;
-  // Formato ej: 100.000,00 -> 100000
-  const clean = raw.replace(/\./g, '').replace(/,/g, '.').trim();
+  // Formato colombiano ej: 150.000,00 -> 150000
+  const clean = String(raw).replace(/\./g, '').replace(/,/g, '.').trim();
   const num = parseFloat(clean);
-  return isNaN(num) ? 0 : Math.round(num);
+  return Number.isNaN(num) ? 0 : Math.round(num);
 }
 
 function parseStock(raw) {
   if (!raw) return 0;
-  const num = parseInt(raw.trim(), 10);
-  return isNaN(num) ? 0 : num;
+  const num = parseInt(String(raw).trim(), 10);
+  return Number.isNaN(num) ? 0 : Math.max(0, num);
 }
 
 function formatCurrency(amount) {
@@ -36,14 +30,15 @@ function formatCurrency(amount) {
   }).format(amount);
 }
 
-function enrichProductName(nombreOriginal) {
-  let enriched = nombreOriginal;
-  // Expansión de abreviaturas del sector
-  enriched = enriched.replace(/\bF\.?A\.?\b/gi, 'FILTRO DE AIRE');
-  enriched = enriched.replace(/\bF\.?C\.?\b/gi, 'FILTRO DE COMBUSTIBLE');
-  enriched = enriched.replace(/\bF\.?A\/C\.?\b/gi, 'FILTRO DE AIRE ACONDICIONADO');
-  enriched = enriched.replace(/\bA\/T\b|\bATM\b/gi, 'AUTOMATICA');
-  return enriched;
+function extractOemReference(nombreOriginal = '') {
+  const parts = String(nombreOriginal).split('/').map(s => s.trim()).filter(Boolean);
+  if (parts.length >= 2) {
+    const last = parts[parts.length - 1];
+    if (last.length >= 3 && last.length <= 28 && /\d/.test(last)) {
+      return last;
+    }
+  }
+  return '';
 }
 
 async function runIngestion() {
@@ -53,49 +48,77 @@ async function runIngestion() {
     process.exit(1);
   }
 
-  const fileStream = fs.createReadStream(CSV_PATH);
-  const rl = readline.createInterface({ input: fileStream, crlfDelay: Infinity });
+  const rawBuffer = fs.readFileSync(CSV_PATH);
+  // Si contiene 0x84 (MacRoman Ñ) y no es UTF-8 válido con Ñ, decodificar MacRoman
+  const hasMacRomanNtilde = rawBuffer.includes(0x84);
+  const content = hasMacRomanNtilde
+    ? CaribePartesRepository.decodeMacRomanBuffer(rawBuffer)
+    : rawBuffer.toString('utf8');
 
-  let lineNumber = 0;
+  const lines = content.split(/\r?\n/).filter(l => l && l.trim().length > 0);
+  const nowIso = new Date().toISOString();
   const items = [];
 
-  for await (const line of rl) {
-    lineNumber++;
-    if (lineNumber === 1) continue; // Saltar cabecera
+  for (let idx = 1; idx < lines.length; idx++) {
+    const lineNumber = idx + 1;
+    const parts = lines[idx].split(';');
+    if (parts.length < 6) continue;
 
-    const parts = line.split(';');
-    if (parts.length < 8) continue;
+    let rawCodigo;
+    let rawNombre;
+    let rawMarca;
+    let rawGrupo;
+    let stockTotal = 0;
+    let saldoAlmacen = 0;
+    let saldoBodega = 0;
+    let saldoConsignacion = 0;
+    let rawPrecio;
 
-    const [rawCodigo, rawNombre, rawMarca, rawGrupo, rawAlmacen, rawBodega, rawConsig, rawPrecio] = parts;
+    if (parts.length >= 8) {
+      // Formato legado de 8 columnas: codigo;nombre;marca;grupo;almacen;bodega;consig;precio
+      [rawCodigo, rawNombre, rawMarca, rawGrupo] = parts;
+      saldoAlmacen = parseStock(parts[4]);
+      saldoBodega = parseStock(parts[5]);
+      saldoConsignacion = parseStock(parts[6]);
+      stockTotal = saldoAlmacen + saldoBodega + saldoConsignacion;
+      rawPrecio = parts[7];
+    } else {
+      // Formato BD CARIBE PARTES.csv (6 columnas): codigo de barras;PRODUCTO;MARCA;CATEGORIA;SALDO;PRECIO
+      [rawCodigo, rawNombre, rawMarca, rawGrupo] = parts;
+      saldoAlmacen = parseStock(parts[4]);
+      stockTotal = saldoAlmacen;
+      rawPrecio = parts[5];
+    }
+
     const codigo = (rawCodigo || '').trim();
     const nombreOriginal = (rawNombre || '').trim();
     if (!codigo && !nombreOriginal) continue;
 
     const marca = (rawMarca || 'GENERICA').trim().toUpperCase();
     const grupo = (rawGrupo || 'REPUESTOS').trim().toUpperCase();
-    const almacen = parseStock(rawAlmacen);
-    const bodega = parseStock(rawBodega);
-    const consignacion = parseStock(rawConsig);
-    const stockTotal = almacen + bodega + consignacion;
     const precio = parsePrice(rawPrecio);
-    const nombreEnriquecido = enrichProductName(nombreOriginal);
-
     const codigoLimpio = codigo.replace(/[^a-zA-Z0-9]/g, '');
-    const searchText = normalizeText(`${codigo} ${codigoLimpio} ${nombreOriginal} ${nombreEnriquecido} ${marca} ${grupo}`);
+    const referenciaOEM = extractOemReference(nombreOriginal);
+    const searchText = CaribePartesRepository.normalizeAutoText(
+      `${codigo} ${codigoLimpio} ${referenciaOEM} ${nombreOriginal} ${marca} ${grupo}`
+    );
 
-    const item = {
-      PK: `PART#${codigoLimpio || 'AUTO'}#${lineNumber}`,
+    const pkPrefix = CATALOG_ID === 'caribe-partes' ? 'PART#CP#' : `PART#${CATALOG_ID.toUpperCase()}#`;
+
+    items.push({
+      PK: `${pkPrefix}${codigoLimpio || 'AUTO'}#${lineNumber}`,
       SK: 'METADATA',
+      catalogId: CATALOG_ID,
       lineNumber,
       codigo,
       codigoLimpio,
+      referenciaOEM,
       nombreOriginal,
-      nombreEnriquecido,
       marca,
       grupo,
-      saldoAlmacen: almacen,
-      saldoBodega: bodega,
-      saldoConsignacion: consignacion,
+      saldoAlmacen,
+      saldoBodega,
+      saldoConsignacion,
       stockTotal,
       disponible: stockTotal > 0,
       precio,
@@ -103,23 +126,25 @@ async function runIngestion() {
       searchText,
       GSI1PK: `GRUPO#${grupo}`,
       GSI1SK: `MARCA#${marca}#PART#${codigoLimpio}#${lineNumber}`,
-      updatedAt: new Date().toISOString()
-    };
-
-    items.push(item);
+      updatedAt: nowIso
+    });
   }
 
-  console.log(`[Ingestion] Parseados ${items.length} productos listos para insertar.`);
-  console.log(`[Ingestion] Guardando en DynamoDB en lotes de 25...`);
+  console.log(`[Ingestion] Parseados ${items.length} productos para catalogId="${CATALOG_ID}".`);
+  console.log('[Ingestion] Guardando en DynamoDB (ScraperLab-Products-CaribePartes)...');
 
-  const BATCH_LOG = 100;
-  for (let i = 0; i < items.length; i += BATCH_LOG) {
-    const chunk = items.slice(i, i + BATCH_LOG);
-    await CaribePartesRepository.batchWrite(chunk);
-    process.stdout.write(`\rCargados: ${Math.min(i + BATCH_LOG, items.length)} / ${items.length} productos`);
+  const STEP = 1000;
+  const tStart = Date.now();
+  for (let i = 0; i < items.length; i += STEP) {
+    const slice = items.slice(i, i + STEP);
+    await CaribePartesRepository.batchWrite(slice);
+    const done = Math.min(i + STEP, items.length);
+    const elapsed = ((Date.now() - tStart) / 1000).toFixed(1);
+    console.log(`  -> Cargados ${done} / ${items.length} productos (${elapsed}s)`);
   }
 
-  console.log(`\n[Ingestion] ¡Carga completada con éxito en ScraperLab-Products-CaribePartes!`);
+  CaribePartesRepository.invalidateCache();
+  console.log(`[Ingestion] ¡Carga completada con éxito (${items.length} SKUs en ${((Date.now() - tStart) / 1000).toFixed(1)}s)!`);
 }
 
 runIngestion().catch(err => {

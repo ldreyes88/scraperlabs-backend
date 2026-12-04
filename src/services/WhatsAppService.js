@@ -141,26 +141,35 @@ class WhatsAppService {
       return { ignored: true, reason: 'Mensaje vacío' };
     }
 
-    // 1. Identificar el Bot correspondiente
+    // 1. Identificar el Bot correspondiente (priorizando bots activos con canal WhatsApp habilitado)
     let targetBot = null;
 
     if (defaultBotId) {
-      targetBot = await BotRepository.getById(defaultBotId);
+      const candidate = await BotRepository.getById(defaultBotId);
+      if (candidate && candidate.enabled !== false && candidate.channels?.whatsapp?.enabled !== false) {
+        targetBot = candidate;
+      }
     }
 
-    // Si no vino botId por parámetro o no se encontró, buscar qué bot tiene este businessPhoneNumberId
+    // Si no vino botId por parámetro (o ese bot deshabilitó WhatsApp), buscar qué bot activo tiene este businessPhoneNumberId
     if (!targetBot && businessPhoneNumberId) {
       const allBots = await BotRepository.getAll();
-      targetBot = allBots.find(b => 
-        b.channels?.whatsapp?.phoneNumberId === businessPhoneNumberId ||
-        b.channels?.whatsapp?.phoneNumber === businessPhoneNumberId
+      targetBot = allBots.find(b =>
+        b.enabled !== false &&
+        b.channels?.whatsapp?.enabled !== false &&
+        (b.channels?.whatsapp?.phoneNumberId === businessPhoneNumberId ||
+         b.channels?.whatsapp?.phoneNumber === businessPhoneNumberId)
       );
     }
 
     // Fallback si aún no encontramos bot específico
     if (!targetBot) {
       const allBots = await BotRepository.getAll();
-      targetBot = allBots.find(b => b.botId === 'lubricantes-caribe' || b.botId === 'caribe-partes' || b.botId === 'llantas' || b.botId === 'oferty' || b.botId === 'scrapy') || allBots[0];
+      targetBot = allBots.find(b =>
+        b.enabled !== false &&
+        b.channels?.whatsapp?.enabled !== false &&
+        (b.botId === 'caribe-partes' || b.botId === 'lubricantes-caribe' || b.botId === 'llantas' || b.botId === 'oferty' || b.botId === 'scrapy')
+      ) || allBots[0];
     }
 
     const botId = targetBot?.botId || 'scrapy';

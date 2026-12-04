@@ -241,22 +241,30 @@ class AgentOrchestratorService {
       if (bot.botId === 'lubricantes-caribe' || bot.clientId === 'lubricantes-caribe' || bot.botId === 'caribe-partes' || bot.clientId === 'caribe-partes') {
         const CaribePartesRepository = require('../repositories/CaribePartesRepository');
         const searchEntities = triageResult.entities || {};
+        const targetCatalogId = (bot.botId === 'lubricantes-caribe' || bot.clientId === 'lubricantes-caribe')
+          ? 'lubricantes-caribe'
+          : 'caribe-partes';
+
         const matchedProducts = await CaribePartesRepository.searchProducts({
           query: message,
           vehicle: searchEntities.vehicle || '',
           partType: searchEntities.partOrSize || '',
-          limit: 4
+          catalogId: targetCatalogId,
+          limit: 5
         });
 
         if (matchedProducts.length > 0) {
           knowledgeContext = `\n\n=== RESULTADOS DETERMINISTAS DE INVENTARIO (TABLA DYNAMODB - DATOS 100% REALES) ===
-Usa OBLIGATORIAMENTE estos datos para responder al cliente sobre precios y disponibilidad. NO inventes otros precios.
-${matchedProducts.map(p => `- REF/CÓDIGO: ${p.codigo}
+Usa OBLIGATORIAMENTE estos datos para responder al cliente sobre precios y disponibilidad. NO inventes otros precios ni referencias.
+${matchedProducts.map(p => `- CÓDIGO: ${p.codigo}${p.referenciaOEM ? ` | REF OEM: ${p.referenciaOEM}` : ''}
   PRODUCTO: ${p.nombreOriginal}
-  MARCA: ${p.marca} | GRUPO: ${p.grupo}
+  MARCA: ${p.marca} | CATEGORÍA: ${p.grupo}
   PRECIO REAL: ${p.precioFormato}
   STOCK FÍSICO: ${p.stockTotal} unidad(es) (${p.disponible ? 'Disponible para entrega inmediata' : 'Disponible bajo pedido'})`).join('\n\n')}
 ========================================================================================`;
+        } else {
+          knowledgeContext = `\n\n=== CONSULTA DE INVENTARIO EN TIEMPO REAL ===
+No se encontraron coincidencias exactas en inventario para los términos actuales. NO inventes referencias ni precios aproximados: solicita amablemente al cliente confirmar el modelo exacto, cilindraje/año del vehículo o el código/referencia del repuesto para verificarlo de inmediato.`;
         }
       }
 
