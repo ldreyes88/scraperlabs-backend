@@ -1,5 +1,5 @@
 const { dynamoDB, TABLES } = require('../config/database');
-const { GetCommand, PutCommand, UpdateCommand, ScanCommand } = require('@aws-sdk/lib-dynamodb');
+const { GetCommand, PutCommand, UpdateCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
 const ProcessRepository = require('../repositories/ProcessRepository');
 const DomainConfigService = require('./DomainConfigService');
 
@@ -137,14 +137,15 @@ function normalizeOrigin({ siteId = 'oferty', referrer = '', utm = {}, userAgent
   return directLabel;
 }
 
-async function scanSiteDayRange(siteId, fromDay, toDay) {
+async function querySiteDayRange(siteId, fromDay, toDay) {
   const items = [];
   let lastKey;
   do {
     const res = await dynamoDB.send(
-      new ScanCommand({
-        TableName: TABLES.USERS,
-        FilterExpression: 'siteId = :sid AND aggDay BETWEEN :from AND :to',
+      new QueryCommand({
+        TableName: TABLES.ANALYTICS,
+        IndexName: 'SiteDayIndex',
+        KeyConditionExpression: 'siteId = :sid AND aggDay BETWEEN :from AND :to',
         ExpressionAttributeValues: {
           ':sid': siteId,
           ':from': fromDay,
@@ -205,14 +206,13 @@ class AnalyticsService {
         try {
           await dynamoDB.send(
             new PutCommand({
-              TableName: TABLES.USERS,
+              TableName: TABLES.ANALYTICS,
               Item: {
-                userId: `DEDUP#VISITOR#${cleanSite}#${day}#${visitorId}`,
+                pk: `DEDUP#VISITOR#${cleanSite}#${day}#${visitorId}`,
                 siteId: cleanSite,
-                aggDay: day,
                 ttl: ttl48h
               },
-              ConditionExpression: 'attribute_not_exists(userId)'
+              ConditionExpression: 'attribute_not_exists(pk)'
             })
           );
           isNewVisitor = true;
@@ -232,14 +232,13 @@ class AnalyticsService {
         try {
           await dynamoDB.send(
             new PutCommand({
-              TableName: TABLES.USERS,
+              TableName: TABLES.ANALYTICS,
               Item: {
-                userId: `DEDUP#IP#${cleanSite}#${day}#${ip}`,
+                pk: `DEDUP#IP#${cleanSite}#${day}#${ip}`,
                 siteId: cleanSite,
-                aggDay: day,
                 ttl: ttl48h
               },
-              ConditionExpression: 'attribute_not_exists(userId)'
+              ConditionExpression: 'attribute_not_exists(pk)'
             })
           );
           isNewIP = true;
@@ -306,8 +305,8 @@ class AnalyticsService {
     try {
       await dynamoDB.send(
         new UpdateCommand({
-          TableName: TABLES.USERS,
-          Key: { userId: `AGG#${cleanSite}#DAY#${day}` },
+          TableName: TABLES.ANALYTICS,
+          Key: { pk: `AGG#${cleanSite}#DAY#${day}` },
           UpdateExpression: `SET aggDay = :day, aggKey = :key, siteId = :siteId, #ttl = :ttl ${addCountersExpr}`,
           ExpressionAttributeNames: { '#ttl': 'ttl' },
           ExpressionAttributeValues: {
@@ -327,8 +326,8 @@ class AnalyticsService {
     try {
       await dynamoDB.send(
         new UpdateCommand({
-          TableName: TABLES.USERS,
-          Key: { userId: `AGG#${cleanSite}#MONTH#${month}` },
+          TableName: TABLES.ANALYTICS,
+          Key: { pk: `AGG#${cleanSite}#MONTH#${month}` },
           UpdateExpression: `SET aggMonth = :month, aggKey = :key, siteId = :siteId ${addCountersExpr}`,
           ExpressionAttributeValues: {
             ':month': month,
@@ -346,8 +345,8 @@ class AnalyticsService {
     try {
       await dynamoDB.send(
         new UpdateCommand({
-          TableName: TABLES.USERS,
-          Key: { userId: `AGG#${cleanSite}#LIFETIME` },
+          TableName: TABLES.ANALYTICS,
+          Key: { pk: `AGG#${cleanSite}#LIFETIME` },
           UpdateExpression: `SET aggKey = :key, siteId = :siteId, updatedAt = :uAt ${addCountersExpr}`,
           ExpressionAttributeValues: {
             ':key': 'LIFETIME',
@@ -390,8 +389,8 @@ class AnalyticsService {
       try {
         await dynamoDB.send(
           new UpdateCommand({
-            TableName: TABLES.USERS,
-            Key: { userId: `DIM#${cleanSite}#DAY#${day}#${dimKey}` },
+            TableName: TABLES.ANALYTICS,
+            Key: { pk: `DIM#${cleanSite}#DAY#${day}#${dimKey}` },
             UpdateExpression: `SET aggDay = :day, aggKey = :key, entityKey = :ekey, siteId = :siteId, #ttl = :ttl${setExtra} ADD #f :val${addExtra}`,
             ExpressionAttributeNames: exprNames,
             ExpressionAttributeValues: exprValues
@@ -522,8 +521,8 @@ class AnalyticsService {
           try {
             const res = await dynamoDB.send(
               new GetCommand({
-                TableName: TABLES.USERS,
-                Key: { userId: `AGG#${k}#MONTH#${currentMonth}` }
+                TableName: TABLES.ANALYTICS,
+                Key: { pk: `AGG#${k}#MONTH#${currentMonth}` }
               })
             );
             return res.Item || null;
@@ -599,8 +598,8 @@ class AnalyticsService {
           try {
             const res = await dynamoDB.send(
               new GetCommand({
-                TableName: TABLES.USERS,
-                Key: { userId: `AGG#${k}#DAY#${dStr}` }
+                TableName: TABLES.ANALYTICS,
+                Key: { pk: `AGG#${k}#DAY#${dStr}` }
               })
             );
             return { date: dStr, item: res.Item, site: k };
@@ -641,7 +640,7 @@ class AnalyticsService {
     let topReferrers = [];
     if (siteId !== 'all') {
       try {
-        const recentItems = await scanSiteDayRange(siteId, recentDays[0], recentDays[recentDays.length - 1]);
+        const recentItems = await querySiteDayRange(siteId, recentDays[0], recentDays[recentDays.length - 1]);
         const originsMap = new Map();
         const referrersMap = new Map();
         for (const item of recentItems) {
@@ -800,11 +799,11 @@ class AnalyticsService {
     const pipelineRulesMap = new Map();
     const giftRecipientsMap = new Map();
 
-    // 1 solo Scan filtrado sobre ScraperLab-Users para todo el rango [startDate..endDate]
-    const items = await scanSiteDayRange(cleanSite, startDate, endDate);
+    // Query indexada sobre SiteDayIndex en ScraperLab-Analytics para todo el rango [startDate..endDate]
+    const items = await querySiteDayRange(cleanSite, startDate, endDate);
 
     for (const item of items) {
-      const uid = String(item.userId || '');
+      const uid = String(item.pk || item.userId || '');
       if (uid.startsWith('DEDUP#')) continue;
 
       let k = String(item.aggKey || '');
@@ -985,8 +984,8 @@ class AnalyticsService {
           try {
             const res = await dynamoDB.send(
               new GetCommand({
-                TableName: TABLES.USERS,
-                Key: { userId: `AGG#${cleanSite}#MONTH#${monthStr}` }
+                TableName: TABLES.ANALYTICS,
+                Key: { pk: `AGG#${cleanSite}#MONTH#${monthStr}` }
               })
             );
             const item = res.Item || {};
@@ -1009,8 +1008,8 @@ class AnalyticsService {
       ),
       dynamoDB.send(
         new GetCommand({
-          TableName: TABLES.USERS,
-          Key: { userId: `AGG#${cleanSite}#LIFETIME` }
+          TableName: TABLES.ANALYTICS,
+          Key: { pk: `AGG#${cleanSite}#LIFETIME` }
         })
       ).catch(() => ({ Item: null }))
     ]);

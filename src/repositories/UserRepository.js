@@ -179,15 +179,20 @@ class UserRepository {
   async listUsers(options = {}) {
     const { limit = 50, lastEvaluatedKey, filterByRole, filterByStatus } = options;
 
-    const params = {
-      TableName: this.tableName,
-      Limit: limit
-    };
-
-    // Agregar filtros si existen
-    const filterExpressions = [];
+    // Filtro defensivo para asegurar que solo se retornen usuarios reales
+    const filterExpressions = [
+      'attribute_exists(email)',
+      'NOT begins_with(userId, :aggPrefix)',
+      'NOT begins_with(userId, :dimPrefix)',
+      'NOT begins_with(userId, :dedupPrefix)',
+      'NOT begins_with(email, :aggPrefix)'
+    ];
     const expressionAttributeNames = {};
-    const expressionAttributeValues = {};
+    const expressionAttributeValues = {
+      ':aggPrefix': 'AGG#',
+      ':dimPrefix': 'DIM#',
+      ':dedupPrefix': 'DEDUP#'
+    };
 
     if (filterByRole) {
       filterExpressions.push('#role = :role');
@@ -200,22 +205,37 @@ class UserRepository {
       expressionAttributeValues[':isActive'] = filterByStatus;
     }
 
-    if (filterExpressions.length > 0) {
-      params.FilterExpression = filterExpressions.join(' AND ');
-      params.ExpressionAttributeNames = expressionAttributeNames;
-      params.ExpressionAttributeValues = expressionAttributeValues;
-    }
+    const users = [];
+    let currentKey = lastEvaluatedKey;
 
-    if (lastEvaluatedKey) {
-      params.ExclusiveStartKey = lastEvaluatedKey;
-    }
+    do {
+      const params = {
+        TableName: this.tableName,
+        FilterExpression: filterExpressions.join(' AND '),
+        ExpressionAttributeValues: expressionAttributeValues
+      };
 
-    const result = await this.docClient.send(new ScanCommand(params));
-    
+      if (Object.keys(expressionAttributeNames).length > 0) {
+        params.ExpressionAttributeNames = expressionAttributeNames;
+      }
+
+      if (currentKey) {
+        params.ExclusiveStartKey = currentKey;
+      }
+
+      const result = await this.docClient.send(new ScanCommand(params));
+      if (result.Items && result.Items.length > 0) {
+        users.push(...result.Items);
+      }
+      currentKey = result.LastEvaluatedKey;
+    } while (currentKey && users.length < limit);
+
+    const slicedUsers = users.slice(0, limit);
+
     return {
-      users: result.Items || [],
-      lastEvaluatedKey: result.LastEvaluatedKey,
-      count: result.Count
+      users: slicedUsers,
+      lastEvaluatedKey: currentKey,
+      count: slicedUsers.length
     };
   }
 
@@ -223,28 +243,40 @@ class UserRepository {
    * Contar usuarios por rol
    */
   async countUsersByRole() {
-    const params = {
-      TableName: this.tableName,
-      ProjectionExpression: '#role',
-      ExpressionAttributeNames: {
-        '#role': 'role'
-      }
-    };
-
-    const result = await this.docClient.send(new ScanCommand(params));
-    
     const counts = {
       admin: 0,
       user: 0,
       api_user: 0,
-      total: result.Items?.length || 0
+      total: 0
     };
 
-    result.Items?.forEach(item => {
-      if (counts[item.role] !== undefined) {
-        counts[item.role]++;
-      }
-    });
+    let currentKey;
+    do {
+      const params = {
+        TableName: this.tableName,
+        ProjectionExpression: '#role',
+        FilterExpression:
+          'attribute_exists(email) AND NOT begins_with(userId, :aggPrefix) AND NOT begins_with(userId, :dimPrefix) AND NOT begins_with(userId, :dedupPrefix) AND NOT begins_with(email, :aggPrefix)',
+        ExpressionAttributeNames: {
+          '#role': 'role'
+        },
+        ExpressionAttributeValues: {
+          ':aggPrefix': 'AGG#',
+          ':dimPrefix': 'DIM#',
+          ':dedupPrefix': 'DEDUP#'
+        },
+        ...(currentKey && { ExclusiveStartKey: currentKey })
+      };
+
+      const result = await this.docClient.send(new ScanCommand(params));
+      (result.Items || []).forEach(item => {
+        counts.total++;
+        if (counts[item.role] !== undefined) {
+          counts[item.role]++;
+        }
+      });
+      currentKey = result.LastEvaluatedKey;
+    } while (currentKey);
 
     return counts;
   }

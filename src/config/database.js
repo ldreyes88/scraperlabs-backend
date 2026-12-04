@@ -30,7 +30,8 @@ const TABLES = {
   CHAT_SESSIONS: process.env.CHAT_SESSIONS_TABLE_NAME || 'ScraperLab-ChatSessions',
   CARIBE_PARTES_PRODUCTS: process.env.CARIBE_PARTES_PRODUCTS_TABLE_NAME || 'ScraperLab-Products-CaribePartes',
   OFERTY_USERS: process.env.OFERTY_USERS_TABLE_NAME || 'Oferty-Users',
-  AGENT_TASKS: process.env.AGENT_TASKS_TABLE_NAME || 'ScraperLab-AgentTasks'
+  AGENT_TASKS: process.env.AGENT_TASKS_TABLE_NAME || 'ScraperLab-AgentTasks',
+  ANALYTICS: process.env.ANALYTICS_TABLE_NAME || 'ScraperLab-Analytics'
 };
 
 module.exports = { dynamoDB, TABLES };

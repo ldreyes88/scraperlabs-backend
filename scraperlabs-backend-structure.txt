@@ -66,6 +66,8 @@ scraperlab-backend/
 │       ├── currency.js                 (Manejo de monedas y sanitización)
 │       └── vtex.js                     (Selección de vendedor propio VTEX y extracción de pay_options desde teasers)
 ├── scripts/
+│   ├── createTableAnalytics.js         (Creación de tabla ScraperLab-Analytics con GSI SiteDayIndex y TTL)
+│   ├── migrateAnalyticsFromUsers.js    (Migración de registros AGG#/DIM#/DEDUP# desde ScraperLab-Users a ScraperLab-Analytics)
 │   ├── createTableBotTables.js         (Creación de tablas ScraperLab-Bots, BotKnowledge, ChatSessions)
 │   ├── seed-bot-builder-pipeline.js    (Semilla del pipeline y nodos de auto-entrenamiento de bots)
 │   ├── seed-scrapy-bot.js              (Semilla del bot oficial Scrapy y conocimiento de ScraperLabs)

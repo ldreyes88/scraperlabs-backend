@@ -21,7 +21,8 @@ Cliente (scraperlab-web / Oferty / Clientes Externos)
          │     ├── ScraperLab-Domains      (Selectores y configs por marketplace)
          │     ├── ScraperLab-Providers    (ScraperAPI, Oxylabs, etc.)
          │     ├── ScraperLab-Clients      (Tenants: Oferty, Falabella, Global)
-         │     └── ScraperLab-Users        (Usuarios y credenciales)
+         │     ├── ScraperLab-Users        (Usuarios y credenciales)
+         │     └── ScraperLab-Analytics    (Telemetría multi-tenant, GSI SiteDayIndex + TTL)
          │
          ├──> Scraper Providers Externos (ScraperAPI, Oxylabs, Direct HTTP)
          │
