@@ -222,7 +222,29 @@ exports.createBot = async (req, res, next) => {
 exports.updateBot = async (req, res, next) => {
   try {
     const { botId } = req.params;
-    const updated = await BotRepository.update(botId, req.body);
+    const payload = { ...req.body };
+
+    // Preservar accessToken/verifyToken existentes si el formulario no envió uno nuevo
+    if (payload.channels?.whatsapp) {
+      const existing = await BotRepository.getById(botId);
+      const prevWa = existing?.channels?.whatsapp || {};
+      const nextWa = { ...payload.channels.whatsapp };
+
+      if (!nextWa.accessToken && prevWa.accessToken && !nextWa.clearAccessToken) {
+        nextWa.accessToken = prevWa.accessToken;
+      }
+      if (!nextWa.verifyToken && prevWa.verifyToken) {
+        nextWa.verifyToken = prevWa.verifyToken;
+      }
+      delete nextWa.clearAccessToken;
+      payload.channels = {
+        ...(existing?.channels || {}),
+        ...payload.channels,
+        whatsapp: nextWa
+      };
+    }
+
+    const updated = await BotRepository.update(botId, payload);
 
     return res.json({
       success: true,
@@ -334,7 +356,16 @@ exports.getPublicBotConfig = async (req, res, next) => {
           welcomeMessage: `¡Hola! Soy ${bot.name}. ¿En qué puedo ayudarte?`,
           quickSuggestions: ['¿Qué servicios ofrecen?', 'Cotizar un scraping', 'Hablar con un asesor']
         },
-        whatsapp: bot.channels?.whatsapp || null,
+        whatsapp: bot.channels?.whatsapp
+          ? {
+              enabled: Boolean(bot.channels.whatsapp.enabled),
+              phoneNumber: bot.channels.whatsapp.phoneNumber || '',
+              humanSupportNumber:
+                bot.channels.whatsapp.humanSupportNumber ||
+                bot.channels.whatsapp.agentPhoneNumber ||
+                ''
+            }
+          : null,
         status: bot.status
       }
     });
