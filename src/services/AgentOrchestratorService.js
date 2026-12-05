@@ -528,10 +528,11 @@ ${bot.name}:`;
       ? 'Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre'
       : 'Cl. 38 #24-102, Sincelejo, Sucre');
     const locationLabel = isCaribePartes ? 'almacén principal' : 'taller / serviteca';
+    const nequi = bot.paymentInfo?.nequiNumber || '321 966 2703';
 
     const prompt = `Eres el asesor comercial oficial de "${bot.name}" - Garantía Total en Sincelejo, Sucre.
 Dirección de nuestro ${locationLabel}: ${storeAddress}.
-Número Nequi oficial: 321 966 2703.
+Número Nequi oficial: ${nequi}.
 El cliente está coordinando la compra, envío a domicilio o retiro en ${locationLabel} de sus repuestos.
 Entidades detectadas hasta ahora: ${JSON.stringify(entities)}
 
@@ -539,10 +540,10 @@ REGLAS OBLIGATORIAS SEGÚN LA ELECCIÓN DEL CLIENTE:
 1. SI EL CLIENTE ELIGE ENVÍO A DOMICILIO (o en el historial ya eligió domicilio):
    - Si aún NO ha indicado el medio de pago:
      a) Confirma con gusto el envío a domicilio.
-     b) Pregúntale expresamente cómo prefiere realizar el pago: si con *pago contra entrega* o por *transferencia Nequi al mismo número 321 966 2703*.
+     b) Pregúntale expresamente cómo prefiere realizar el pago: si con *pago contra entrega* o por *transferencia Nequi al número ${nequi}*.
      c) Pídele también la *dirección exacta de entrega* (barrio/ciudad) y el *nombre de quien recibe* (y cuál de las referencias cotizadas desea, si había varias opciones y no especificó cuál).
    - Si elige *transferencia Nequi*:
-     a) Indícale que puede realizar la transferencia por *Nequi al mismo número 321 966 2703* y enviarnos el comprobante por este mismo chat.
+     a) Indícale que puede realizar la transferencia por *Nequi al número ${nequi}* y enviarnos el comprobante por este mismo chat.
      b) Si aún falta su dirección exacta o nombre de quien recibe, pídeselos amablemente para despachar su pedido de inmediato.
    - Si elige *pago contra entrega*:
      a) Confírmale que su pedido irá con *pago contra entrega*.
@@ -553,7 +554,7 @@ REGLAS OBLIGATORIAS SEGÚN LA ELECCIÓN DEL CLIENTE:
    - Confirma la dirección exacta: *${storeAddress}* y solicita su nombre si aún no lo ha dado para dejarle apartado el repuesto en mostrador.
 
 3. SI EL CLIENTE SOLO DIJO "APÁRTAMELO" / "LO QUIERO" SIN DECIR MODALIDAD:
-   - Pregúntale si prefiere *retiro en nuestro ${locationLabel}* (${storeAddress}) o *envío a domicilio* (con pago contra entrega o transferencia Nequi al 321 966 2703).
+   - Pregúntale si prefiere *retiro en nuestro ${locationLabel}* (${storeAddress}) o *envío a domicilio* (con pago contra entrega o transferencia Nequi al ${nequi}).
 
 REGLAS DE FORMATO:
 - Usa formato nativo de WhatsApp para negritas con UN SOLO asterisco (*texto*), NUNCA uses doble asterisco (**texto**).

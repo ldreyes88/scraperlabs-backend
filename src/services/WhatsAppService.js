@@ -158,9 +158,21 @@ class WhatsAppService {
     // 1. Identificar el Bot correspondiente (priorizando bots activos con canal WhatsApp habilitado)
     let targetBot = null;
 
+    // Un bot solo puede atender el número de WhatsApp que tiene asignado (phoneNumberId).
+    // El webhook de Meta es único por App, por lo que todos los números llegan a la misma URL.
+    const servesThisNumber = (b) => {
+      const assignedId = b?.channels?.whatsapp?.phoneNumberId;
+      return !businessPhoneNumberId || !assignedId || assignedId === businessPhoneNumberId;
+    };
+
     if (defaultBotId) {
       const candidate = await BotRepository.getById(defaultBotId);
-      if (candidate && candidate.enabled !== false && candidate.channels?.whatsapp?.enabled !== false) {
+      if (
+        candidate &&
+        candidate.enabled !== false &&
+        candidate.channels?.whatsapp?.enabled !== false &&
+        servesThisNumber(candidate)
+      ) {
         targetBot = candidate;
       }
     }
@@ -176,7 +188,14 @@ class WhatsAppService {
       );
     }
 
-    // Fallback si aún no encontramos bot específico
+    // Si el número receptor es conocido pero ningún bot activo lo atiende, NO responder
+    // (evita que otro bot conteste desde un número que no le corresponde).
+    if (!targetBot && businessPhoneNumberId) {
+      console.log(`[WhatsAppService] Ningún bot activo atiende el phone_number_id ${businessPhoneNumberId}. Mensaje ignorado.`);
+      return { ignored: true, reason: `Sin bot activo para phone_number_id ${businessPhoneNumberId}` };
+    }
+
+    // Fallback legado (payload sin metadata.phone_number_id)
     if (!targetBot) {
       const allBots = await BotRepository.getAll();
       targetBot = allBots.find(b =>

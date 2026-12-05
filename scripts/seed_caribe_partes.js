@@ -38,7 +38,7 @@ async function seedCaribePartes() {
       },
       settings: {
         defaultChannel: 'whatsapp',
-        primaryPhone: '573219662703',
+        primaryPhone: '573136536053',
         email: 'caribepartes@gmail.com',
         address: 'Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre'
       }
@@ -55,31 +55,16 @@ async function seedCaribePartes() {
     }
 
     // ==========================================
-    // 2. CREAR / ACTUALIZAR BOT "caribe-partes" CON WHATSAPP ACTIVO (+57 321 966 2703)
+    // 2. CREAR / ACTUALIZAR BOT "caribe-partes" CON WHATSAPP PROPIO (+57 313 653 6053)
     // ==========================================
-    const whatsappPhoneId = '1372470465958598';
-    const whatsappNumber = '573219662703';
+    // Número propio de Caribe Partes en la WABA "Scraper Labs" (Phone Number ID de Meta)
+    const whatsappPhoneId = '1450098384861129';
+    const whatsappNumber = '573136536053';
+    // Nequi sigue siendo el 321 966 2703
+    const nequiNumber = '321 966 2703';
 
-    // Desactivar canal WhatsApp en lubricantes-caribe para evitar colisión en +57 321 966 2703
-    const legacyBot = await BotRepository.getById('lubricantes-caribe');
-    if (legacyBot && legacyBot.channels?.whatsapp?.enabled) {
-      await BotRepository.update('lubricantes-caribe', {
-        channels: {
-          ...legacyBot.channels,
-          whatsapp: {
-            ...legacyBot.channels.whatsapp,
-            enabled: false
-          }
-        }
-      });
-      console.log('ℹ️  Canal WhatsApp desactivado en "lubricantes-caribe" para ceder +57 321 966 2703 a "caribe-partes".');
-    }
-
-    const legacyPipeline = await PipelineRepository.getById('pipeline-whatsapp-lubricantes-caribe');
-    if (legacyPipeline && legacyPipeline.enabled) {
-      await PipelineRepository.update('pipeline-whatsapp-lubricantes-caribe', { enabled: false });
-      console.log('ℹ️  Pipeline "pipeline-whatsapp-lubricantes-caribe" pausado.');
-    }
+    // NOTA: El +57 321 966 2703 (1372470465958598) queda sin bot asignado.
+    // lubricantes-caribe se mantiene con WhatsApp deshabilitado (no se modifica aquí).
 
     const botId = 'caribe-partes';
     const botData = {
@@ -92,6 +77,7 @@ async function seedCaribePartes() {
       restrictOffTopic: true,
       restrictedReply: '',
       address: 'Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre',
+      paymentInfo: { nequiNumber },
       avatarUrl: '/images/caribe-partes.png',
       channels: {
         web: { enabled: true, allowedDomains: ['*'] },
@@ -128,7 +114,7 @@ Cuando en el contexto se te provean RESULTADOS DETERMINISTAS DE INVENTARIO con r
 "¿Deseas que apartemos alguna de estas referencias para retiro en nuestro almacén (Cra 18 # 24 - 50 CL Del Comercio, Sincelejo) o para envío a domicilio? 🚗💨"
 
 REGLA DE ENVÍO A DOMICILIO Y MEDIOS DE PAGO:
-- Cuando el cliente seleccione *envío a domicilio*, pregúntale siempre si prefiere *pago contra entrega* o *transferencia Nequi al mismo número 321 966 2703*, y solicítale su dirección exacta de entrega y nombre de quien recibe.
+- Cuando el cliente seleccione *envío a domicilio*, pregúntale siempre si prefiere *pago contra entrega* o *transferencia Nequi al número 321 966 2703*, y solicítale su dirección exacta de entrega y nombre de quien recibe.
 - Si el cliente elige pasar por el almacén, acéptale inmediatamente el día y la hora que prefiera sin restricciones.`
     };
 
@@ -159,7 +145,7 @@ REGLA DE ENVÍO A DOMICILIO Y MEDIOS DE PAGO:
       faqs: [
         {
           question: '¿Hacen envíos a domicilio y qué medios de pago manejan?',
-          answer: 'Sí, realizamos envíos a domicilio y despachos nacionales. Para envío a domicilio puedes elegir pago contra entrega o transferencia por Nequi al mismo número 321 966 2703.'
+          answer: 'Sí, realizamos envíos a domicilio y despachos nacionales. Para envío a domicilio puedes elegir pago contra entrega o transferencia por Nequi al número 321 966 2703.'
         },
         {
           question: '¿Dónde están ubicados?',
@@ -172,8 +158,9 @@ REGLA DE ENVÍO A DOMICILIO Y MEDIOS DE PAGO:
       ],
       contactInfo: {
         razonSocial: 'CARIBE PARTES S.A.S.',
-        telefono: '+57 321 966 2703',
-        whatsapp: '+57 321 966 2703',
+        telefono: '+57 313 653 6053',
+        whatsapp: '+57 313 653 6053',
+        nequi: '321 966 2703',
         correo: 'caribepartes@gmail.com',
         direccion: 'Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre',
         atencion: 'Lunes a Sábado 8:00 AM a 6:00 PM'
