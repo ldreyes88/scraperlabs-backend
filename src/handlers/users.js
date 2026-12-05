@@ -1,5 +1,6 @@
 const UserService = require('../services/UserService');
 const CognitoService = require('../services/CognitoService');
+const ClientService = require('../services/ClientService');
 
 const userService = new UserService();
 const cognitoService = new CognitoService();
@@ -95,7 +96,7 @@ const getUser = async (req, res) => {
  */
 const createUser = async (req, res) => {
   try {
-    const { email, password, role, hasEnterpriseAccess, metadata } = req.body;
+    const { email, password, role, hasEnterpriseAccess, name, metadata, clientIds } = req.body;
 
     // Validaciones
     if (!email || !password) {
@@ -113,8 +114,14 @@ const createUser = async (req, res) => {
       });
     }
 
+    const mergedMetadata = {
+      ...(metadata && typeof metadata === 'object' ? metadata : {}),
+      ...(name !== undefined && String(name).trim() ? { name: String(name).trim() } : {})
+    };
+    const enterpriseEnabled = hasEnterpriseAccess === true || hasEnterpriseAccess === 'true';
+
     // Crear en Cognito primero
-    const cognitoResult = await cognitoService.signUp(email, password, metadata);
+    const cognitoResult = await cognitoService.signUp(email, password, mergedMetadata);
 
     // Establecer el rol en Cognito (custom:role) para todos los usuarios
     const userRole = role || 'user';
@@ -123,13 +130,30 @@ const createUser = async (req, res) => {
     });
 
     // Crear en DynamoDB
-    const user = await userService.createUser({
+    let user = await userService.createUser({
       userId: cognitoResult.userSub,
       email,
       role: userRole,
-      hasEnterpriseAccess: hasEnterpriseAccess === true,
-      metadata
+      hasEnterpriseAccess: enterpriseEnabled,
+      metadata: mergedMetadata
     });
+
+    // Asociar a empresas si fueron seleccionadas
+    if (enterpriseEnabled && Array.isArray(clientIds) && clientIds.length > 0) {
+      const uniqueClientIds = [...new Set(clientIds.filter(Boolean))];
+      for (const clientId of uniqueClientIds) {
+        try {
+          await ClientService.addUserToClient(clientId, email);
+        } catch (clientErr) {
+          console.warn(`[createUser] No se pudo asociar ${email} al cliente ${clientId}:`, clientErr.message);
+        }
+      }
+      try {
+        user = await userService.getUserById(user.userId);
+      } catch (refreshErr) {
+        console.warn('[createUser] Error recargando usuario tras asignar clientes:', refreshErr.message);
+      }
+    }
 
     res.status(201).json({
       message: 'Usuario creado exitosamente',
@@ -159,12 +183,108 @@ const createUser = async (req, res) => {
 const updateUser = async (req, res) => {
   try {
     const { userId } = req.params;
-    const updates = req.body;
+    const updates = { ...(req.body || {}) };
 
-    // No permitir actualizar ciertos campos
+    // Verificar que el usuario existe
+    const existingUser = await userService.getUserById(userId);
+
+    // No permitir actualizar campos inmutables
     delete updates.userId;
     delete updates.email;
     delete updates.createdAt;
+    delete updates.password;
+
+    // Normalizar nombre dentro de metadata preservando atributos existentes
+    if (updates.name !== undefined || (updates.metadata && typeof updates.metadata === 'object')) {
+      const nextMetadata = {
+        ...(existingUser.metadata && typeof existingUser.metadata === 'object' ? existingUser.metadata : {}),
+        ...(updates.metadata && typeof updates.metadata === 'object' ? updates.metadata : {})
+      };
+      if (updates.name !== undefined) {
+        nextMetadata.name = String(updates.name).trim();
+      }
+      updates.metadata = nextMetadata;
+      delete updates.name;
+    }
+
+    // Normalizar acceso empresarial como booleano explícito
+    if (updates.hasEnterpriseAccess !== undefined) {
+      updates.hasEnterpriseAccess =
+        updates.hasEnterpriseAccess === true || updates.hasEnterpriseAccess === 'true';
+    }
+
+    // Validar isActive
+    if (updates.isActive !== undefined) {
+      const nextActive = updates.isActive === true || updates.isActive === 'true';
+      if (userId === req.user.userId && !nextActive) {
+        return res.status(400).json({
+          error: 'ValidationError',
+          message: 'No puedes desactivar tu propia cuenta'
+        });
+      }
+      updates.isActive = nextActive;
+    }
+
+    // Validar y sincronizar cambio de rol con Cognito si cambió
+    if (updates.role !== undefined && updates.role !== existingUser.role) {
+      const validRoles = ['admin', 'user', 'api_user'];
+      if (!validRoles.includes(updates.role)) {
+        return res.status(400).json({
+          error: 'ValidationError',
+          message: `Rol inválido. Válidos: ${validRoles.join(', ')}`
+        });
+      }
+      if (userId === req.user.userId) {
+        return res.status(400).json({
+          error: 'ValidationError',
+          message: 'No puedes cambiar tu propio rol'
+        });
+      }
+      try {
+        await cognitoService.updateUserAttributes(existingUser.email, {
+          'custom:role': updates.role
+        });
+        await cognitoService.adminSignOutUser(existingUser.email);
+      } catch (cognitoError) {
+        console.warn('[updateUser] Error actualizando rol en Cognito:', cognitoError.message);
+      }
+    }
+
+    // Sincronizar empresas asignadas (bidireccional con ScraperLab-Clients)
+    if (Array.isArray(updates.clientIds) && existingUser.email) {
+      const desiredClientIds = [...new Set(updates.clientIds.filter(Boolean))];
+      let currentClientIds = Array.isArray(existingUser.clientIds) ? [...existingUser.clientIds] : [];
+      try {
+        const userClientsRes = await ClientService.getClientsByUser(existingUser.email);
+        const clientsFromTable = (userClientsRes?.clients || []).map((c) => c.clientId);
+        currentClientIds = [...new Set([...currentClientIds, ...clientsFromTable])];
+      } catch (fetchErr) {
+        console.warn('[updateUser] Error consultando clientes actuales del usuario:', fetchErr.message);
+      }
+
+      const toAdd = desiredClientIds.filter((id) => !currentClientIds.includes(id));
+      const toRemove = currentClientIds.filter((id) => !desiredClientIds.includes(id));
+
+      for (const clientId of toAdd) {
+        try {
+          await ClientService.addUserToClient(clientId, existingUser.email);
+        } catch (addErr) {
+          if (!String(addErr.message || '').includes('ya está asignado')) {
+            console.warn(`[updateUser] Error agregando ${existingUser.email} a ${clientId}:`, addErr.message);
+          }
+        }
+      }
+
+      for (const clientId of toRemove) {
+        try {
+          await ClientService.removeUserFromClient(clientId, existingUser.email);
+        } catch (remErr) {
+          console.warn(`[updateUser] Error removiendo ${existingUser.email} de ${clientId}:`, remErr.message);
+        }
+      }
+
+      updates.clientIds = desiredClientIds;
+    }
 
     const user = await userService.updateUser(userId, updates);
 
