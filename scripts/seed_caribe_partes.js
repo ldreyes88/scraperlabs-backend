@@ -60,6 +60,7 @@ async function seedCaribePartes() {
     // Número propio de Caribe Partes en la WABA "Scraper Labs" (Phone Number ID de Meta)
     const whatsappPhoneId = '1450098384861129';
     const whatsappNumber = '573136536053';
+    const whatsappTwoStepPin = '091988';
     // Nequi sigue siendo el 321 966 2703
     const nequiNumber = '321 966 2703';
 
@@ -84,7 +85,8 @@ async function seedCaribePartes() {
         whatsapp: {
           enabled: true,
           phoneNumber: whatsappNumber,
-          phoneNumberId: whatsappPhoneId
+          phoneNumberId: whatsappPhoneId,
+          twoStepPin: whatsappTwoStepPin
         }
       },
       branding: {
