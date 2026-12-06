@@ -236,6 +236,12 @@ exports.updateBot = async (req, res, next) => {
       if (!nextWa.verifyToken && prevWa.verifyToken) {
         nextWa.verifyToken = prevWa.verifyToken;
       }
+      if (!nextWa.leadNotificationNumber && prevWa.leadNotificationNumber) {
+        nextWa.leadNotificationNumber = prevWa.leadNotificationNumber;
+      }
+      if (nextWa.notifyLeads === undefined && prevWa.notifyLeads !== undefined) {
+        nextWa.notifyLeads = prevWa.notifyLeads;
+      }
       delete nextWa.clearAccessToken;
       payload.channels = {
         ...(existing?.channels || {}),

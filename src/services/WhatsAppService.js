@@ -116,6 +116,79 @@ class WhatsAppService {
   }
 
   /**
+   * Envía una alerta inmediata por WhatsApp al asesor/administrador configurado
+   * cuando un bot (ej. Scrapy) captura los datos de un lead o el usuario solicita atención humana.
+   */
+  static async sendLeadNotification({ bot, sessionId, channel = 'whatsapp', leadData = {}, lastMessage = '', reason = 'lead_captured' }) {
+    const waConfig = bot?.channels?.whatsapp || {};
+    const notifyEnabled = Boolean(waConfig.notifyLeads || waConfig.leadNotificationNumber);
+    if (!notifyEnabled) {
+      return { skipped: true, reason: 'notifyLeads no habilitado para este bot' };
+    }
+
+    const rawTarget =
+      waConfig.leadNotificationNumber ||
+      waConfig.humanSupportNumber ||
+      waConfig.agentPhoneNumber ||
+      '';
+
+    const cleanTarget = String(rawTarget).replace(/\D/g, '');
+    if (!cleanTarget) {
+      return { skipped: true, reason: 'Sin número destino para notificación de lead' };
+    }
+
+    const normalizedTarget = cleanTarget.length === 10 ? `57${cleanTarget}` : cleanTarget;
+    const channelLabel = channel === 'whatsapp' ? 'WhatsApp' : 'Chat Web';
+    const header =
+      reason === 'human_handoff'
+        ? `🙋 *Solicitud de asesor humano (${bot?.name || 'Scrapy'})*`
+        : reason === 'lead_updated'
+        ? `📝 *Actualización de Lead (${bot?.name || 'Scrapy'})*`
+        : `🔔 *Nuevo Lead capturado por ${bot?.name || 'Scrapy'}*`;
+
+    const leadPhoneClean = leadData.phone ? String(leadData.phone).replace(/\D/g, '') : '';
+    const lines = [
+      header,
+      '',
+      `• *Canal:* ${channelLabel}`,
+      leadData.name ? `• *Nombre:* ${leadData.name}` : null,
+      leadData.company ? `• *Empresa:* ${leadData.company}` : null,
+      leadPhoneClean ? `• *Teléfono/WhatsApp:* +${leadPhoneClean}` : null,
+      leadData.email ? `• *Correo:* ${leadData.email}` : null,
+      leadData.targetUrl ? `• *Sitio / URL objetivo:* ${leadData.targetUrl}` : null,
+      leadData.projectSummary ? `• *Proyecto / Necesidad:* ${leadData.projectSummary}` : null,
+      lastMessage ? `\n💬 *Último mensaje:*\n"${String(lastMessage).trim().slice(0, 400)}"` : null,
+      leadPhoneClean ? `\n📲 Responder por WhatsApp: https://wa.me/${leadPhoneClean}` : null,
+      sessionId ? `\n🆔 Sesión: ${sessionId}` : null
+    ].filter(Boolean);
+
+    const text = lines.join('\n');
+
+    try {
+      const result = await this.sendTextMessage({
+        to: normalizedTarget,
+        text,
+        bot,
+        previewUrl: false
+      });
+
+      if (!result.success) {
+        console.warn(
+          `[WhatsAppService] No se pudo entregar alerta de lead a ${normalizedTarget} (sesión ${sessionId}):`,
+          JSON.stringify(result.error)
+        );
+      } else {
+        console.log(`[WhatsAppService] Alerta de lead enviada exitosamente a ${normalizedTarget} (sesión ${sessionId})`);
+      }
+
+      return result;
+    } catch (err) {
+      console.error(`[WhatsAppService] Excepción enviando alerta de lead a ${normalizedTarget}:`, err.message);
+      return { success: false, error: err.message };
+    }
+  }
+
+  /**
    * Procesa el payload entrante de un webhook de WhatsApp Cloud API
    * y responde al usuario utilizando el AgentOrchestratorService del bot asignado.
    * @param {Object} payload - Body de la petición del webhook de Meta

@@ -115,11 +115,20 @@ class ChatSessionRepository {
   static async updateLead(sessionId, leadData) {
     try {
       const now = nowColombiaISO();
+      // Filtrar valores vacíos/nulos para no sobreescribir datos ya capturados (ej: phone o name de WhatsApp)
+      const sanitizedLeadData = Object.fromEntries(
+        Object.entries(leadData || {}).filter(([, value]) => {
+          if (value === null || value === undefined) return false;
+          if (typeof value === 'string' && value.trim() === '') return false;
+          return true;
+        })
+      );
+
       // Obtenemos los datos actuales de la sesión para no sobreescribir campos existentes (ej: phone o nombre)
       const current = await this.getById(sessionId);
       const mergedLead = {
         ...(current?.leadData || {}),
-        ...leadData,
+        ...sanitizedLeadData,
         capturedAt: now
       };
 

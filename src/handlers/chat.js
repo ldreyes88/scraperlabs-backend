@@ -51,6 +51,27 @@ exports.saveLead = async (req, res, next) => {
 
     const updated = await ChatSessionRepository.updateLead(sessionId, leadData);
 
+    // Si la sesión pertenece a un bot con alertas de leads por WhatsApp activas, notificar de inmediato
+    try {
+      const session = await ChatSessionRepository.getById(sessionId);
+      if (session?.botId) {
+        const bot = await BotRepository.getById(session.botId);
+        if (bot?.channels?.whatsapp?.notifyLeads || bot?.channels?.whatsapp?.leadNotificationNumber) {
+          const WhatsAppService = require('../services/WhatsAppService');
+          await WhatsAppService.sendLeadNotification({
+            bot,
+            sessionId,
+            channel: session.channel || 'web',
+            leadData: updated,
+            lastMessage: leadData?.projectSummary || leadData?.message || 'Lead registrado desde formulario',
+            reason: 'lead_captured'
+          });
+        }
+      }
+    } catch (notifyErr) {
+      console.warn('[saveLead] Advertencia al notificar lead por WhatsApp:', notifyErr.message);
+    }
+
     return res.json({
       success: true,
       message: 'Lead registrado exitosamente',
