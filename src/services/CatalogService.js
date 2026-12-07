@@ -1,0 +1,192 @@
+// src/services/CatalogService.js
+const BotRecordRepository = require('../repositories/BotRecordRepository');
+
+const normalizeText = (text = '') =>
+  String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+
+const formatCOP = (value = 0) => `$${(Number(value) || 0).toLocaleString('es-CO')}`;
+
+class CatalogService {
+  /**
+   * Búsqueda determinista de productos por botId (sin alucinaciones de precio ni stock).
+   */
+  static async searchProducts(botId, query = '', limit = 6) {
+    const allProducts = await BotRecordRepository.listProducts(botId, { onlyActive: true });
+    if (!query || !String(query).trim()) {
+      return allProducts.slice(0, limit);
+    }
+
+    const tokens = normalizeText(query)
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+
+    if (tokens.length === 0) {
+      return allProducts.slice(0, limit);
+    }
+
+    const scored = allProducts
+      .map((product) => {
+        const haystack = normalizeText(
+          `${product.sku} ${product.name} ${product.category} ${product.description}`
+        );
+        let score = 0;
+        for (const token of tokens) {
+          if (normalizeText(product.sku) === token) score += 10;
+          else if (normalizeText(product.name).includes(token)) score += 5;
+          else if (haystack.includes(token)) score += 2;
+        }
+        if (product.stock > 0 && score > 0) score += 1;
+        return { product, score };
+      })
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score || (b.product.stock || 0) - (a.product.stock || 0));
+
+    return scored.slice(0, limit).map((s) => s.product);
+  }
+
+  /**
+   * Crea un pedido descontando stock de forma atómica (hace rollback si algún producto no alcanza).
+   */
+  static async createOrderWithStockDeduction(bot, orderPayload) {
+    const {
+      items = [],
+      customerName = '',
+      customerPhone = '',
+      deliveryMode = 'domicilio',
+      address = '',
+      paymentMethod = 'contra_entrega',
+      notes = '',
+      channel = 'whatsapp',
+      sessionId = null
+    } = orderPayload || {};
+
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('El pedido debe incluir al menos un producto');
+    }
+
+    const decremented = [];
+    const resolvedItems = [];
+
+    try {
+      for (const reqItem of items) {
+        const qty = Math.max(1, Number(reqItem.quantity) || 1);
+        let product = null;
+
+        if (reqItem.sku) {
+          product = await BotRecordRepository.getProduct(bot.botId, reqItem.sku);
+        }
+        if (!product && reqItem.name) {
+          const matches = await this.searchProducts(bot.botId, reqItem.name, 1);
+          product = matches[0] || null;
+        }
+
+        if (!product || product.active === false) {
+          throw new Error(`Producto no encontrado o inactivo: ${reqItem.sku || reqItem.name}`);
+        }
+
+        // Descuento atómico en DynamoDB: falla si stock < qty
+        try {
+          await BotRecordRepository.decrementProductStock(bot.botId, product.sku, qty);
+        } catch (stockErr) {
+          if (stockErr.name === 'ConditionalCheckFailedException') {
+            const err = new Error(
+              `Stock insuficiente para "${product.name}" (SKU ${product.sku}). Disponibles: ${product.stock}.`
+            );
+            err.code = 'INSUFFICIENT_STOCK';
+            throw err;
+          }
+          throw stockErr;
+        }
+
+        decremented.push({ sku: product.sku, quantity: qty });
+        resolvedItems.push({
+          sku: product.sku,
+          name: product.name,
+          quantity: qty,
+          unitPrice: Number(product.price) || 0,
+          lineTotal: (Number(product.price) || 0) * qty
+        });
+      }
+    } catch (err) {
+      // Rollback de cualquier producto que ya se hubiera descontado en este pedido
+      for (const d of decremented) {
+        await BotRecordRepository.incrementProductStock(bot.botId, d.sku, d.quantity).catch(() => {});
+      }
+      throw err;
+    }
+
+    const subtotal = resolvedItems.reduce((sum, i) => sum + i.lineTotal, 0);
+    const deliveryFee =
+      deliveryMode === 'domicilio' ? Number(bot?.commerceConfig?.deliveryFee) || 0 : 0;
+    const total = subtotal + deliveryFee;
+
+    const order = await BotRecordRepository.createOrder(bot.botId, {
+      items: resolvedItems,
+      subtotal,
+      deliveryFee,
+      total,
+      customerName,
+      customerPhone,
+      deliveryMode,
+      address,
+      paymentMethod,
+      notes,
+      channel,
+      sessionId
+    });
+
+    // Notificar al dueño del negocio por WhatsApp si tiene alertas activas
+    if (bot?.channels?.whatsapp?.notifyLeads || bot?.channels?.whatsapp?.leadNotificationNumber) {
+      try {
+        const WhatsAppService = require('./WhatsAppService');
+        const itemsSummary = resolvedItems
+          .map((i) => `${i.quantity}x ${i.name} (${formatCOP(i.lineTotal)})`)
+          .join(', ');
+        await WhatsAppService.sendLeadNotification({
+          bot,
+          sessionId: sessionId || order.orderId,
+          channel,
+          leadData: {
+            name: customerName || 'Cliente',
+            phone: customerPhone || null,
+            projectSummary: `Pedido ${order.orderId} (${formatCOP(total)}): ${itemsSummary} | ${deliveryMode}${address ? ` - ${address}` : ''} | Pago: ${paymentMethod}`
+          },
+          lastMessage: notes || itemsSummary,
+          reason: 'lead_captured'
+        });
+      } catch (notifyErr) {
+        console.warn('[CatalogService] Advertencia enviando alerta de pedido:', notifyErr.message);
+      }
+    }
+
+    return order;
+  }
+
+  /**
+   * Cambia estado de pedido; si pasa a 'cancelled' desde un estado activo, devuelve el stock automáticamente.
+   */
+  static async updateOrderStatus(botId, sk, nextStatus) {
+    const existing = await BotRecordRepository.getOrder(botId, sk);
+    if (!existing) {
+      throw new Error('Pedido no encontrado');
+    }
+
+    const updated = await BotRecordRepository.updateOrderStatus(botId, sk, nextStatus);
+
+    if (existing.status !== 'cancelled' && nextStatus === 'cancelled' && Array.isArray(existing.items)) {
+      for (const item of existing.items) {
+        if (item.sku && item.quantity > 0) {
+          await BotRecordRepository.incrementProductStock(botId, item.sku, item.quantity).catch(() => {});
+        }
+      }
+    }
+
+    return updated;
+  }
+}
+
+module.exports = CatalogService;

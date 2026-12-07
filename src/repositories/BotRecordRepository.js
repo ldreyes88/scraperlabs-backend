@@ -1,0 +1,376 @@
+// src/repositories/BotRecordRepository.js
+const { dynamoDB, TABLES } = require('../config/database');
+const {
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+  UpdateCommand,
+  DeleteCommand
+} = require('@aws-sdk/lib-dynamodb');
+const { v4: uuidv4 } = require('uuid');
+const { nowColombiaISO } = require('../utils/time');
+
+const normalizeSku = (raw = '') =>
+  String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '-');
+
+const normalizeStaffId = (raw = '') =>
+  String(raw || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9_-]/g, '-');
+
+class BotRecordRepository {
+  // =====================================================
+  // KEYS HELPERS (Single-Table Design: ScraperLab-BotRecords)
+  // =====================================================
+  static apptPk(botId, date) {
+    return `BOT#${botId}#APPT#${date}`;
+  }
+
+  static apptSk(staffId, time, isBlock = false) {
+    const cleanStaff = normalizeStaffId(staffId);
+    return isBlock ? `STAFF#${cleanStaff}#BLOCK#${time}` : `STAFF#${cleanStaff}#${time}`;
+  }
+
+  static prodPk(botId) {
+    return `BOT#${botId}#PROD`;
+  }
+
+  static prodSk(sku) {
+    return `SKU#${normalizeSku(sku)}`;
+  }
+
+  static orderPk(botId) {
+    return `BOT#${botId}#ORDER`;
+  }
+
+  // =====================================================
+  // APPOINTMENTS & BLOCKS
+  // =====================================================
+  static async listAppointmentsByDate(botId, date, staffId = null) {
+    const pk = this.apptPk(botId, date);
+    const params = {
+      TableName: TABLES.BOT_RECORDS,
+      KeyConditionExpression: staffId ? 'pk = :pk AND begins_with(sk, :skPrefix)' : 'pk = :pk',
+      ExpressionAttributeValues: {
+        ':pk': pk,
+        ...(staffId ? { ':skPrefix': `STAFF#${normalizeStaffId(staffId)}#` } : {})
+      }
+    };
+
+    const result = await dynamoDB.send(new QueryCommand(params));
+    return (result.Items || []).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+  }
+
+  static async createAppointment(botId, appt) {
+    const now = nowColombiaISO();
+    const appointmentId = appt.appointmentId || uuidv4().slice(0, 8).toUpperCase();
+    const isBlock = appt.recordType === 'BLOCK';
+    const pk = this.apptPk(botId, appt.date);
+    const sk = this.apptSk(appt.staffId, appt.time, isBlock);
+    const cleanPhone = appt.customerPhone ? String(appt.customerPhone).replace(/\D/g, '') : '';
+
+    const item = {
+      pk,
+      sk,
+      recordType: isBlock ? 'BLOCK' : 'APPT',
+      botId,
+      appointmentId,
+      date: appt.date,
+      time: appt.time,
+      durationMin: Number(appt.durationMin) || 30,
+      staffId: normalizeStaffId(appt.staffId),
+      staffName: appt.staffName || appt.staffId,
+      serviceId: appt.serviceId || null,
+      serviceName: appt.serviceName || (isBlock ? 'Bloqueo de horario' : 'Servicio'),
+      price: Number(appt.price) || 0,
+      customerName: appt.customerName || '',
+      customerPhone: cleanPhone,
+      notes: appt.notes || '',
+      status: appt.status || (isBlock ? 'blocked' : 'confirmed'), // confirmed | completed | cancelled | blocked
+      channel: appt.channel || 'admin',
+      sessionId: appt.sessionId || null,
+      ...(cleanPhone
+        ? {
+            gsi1pk: `BOT#${botId}#PHONE#${cleanPhone}`,
+            gsi1sk: `APPT#${appt.date}#${appt.time}`
+          }
+        : {}),
+      createdAt: now,
+      updatedAt: now
+    };
+
+    // Bloqueo atómico: evita doble reserva si ya existe una cita activa en ese mismo pk/sk
+    // Permitimos sobrescribir si el registro previo estaba cancelado.
+    await dynamoDB.send(
+      new PutCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Item: item,
+        ConditionExpression: 'attribute_not_exists(sk) OR #status = :cancelled',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: { ':cancelled': 'cancelled' }
+      })
+    );
+
+    return item;
+  }
+
+  static async updateAppointmentStatus(botId, date, sk, status) {
+    const now = nowColombiaISO();
+    const result = await dynamoDB.send(
+      new UpdateCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Key: { pk: this.apptPk(botId, date), sk },
+        UpdateExpression: 'SET #status = :status, updatedAt = :now',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: { ':status': status, ':now': now },
+        ReturnValues: 'ALL_NEW'
+      })
+    );
+    return result.Attributes;
+  }
+
+  static async deleteAppointment(botId, date, sk) {
+    await dynamoDB.send(
+      new DeleteCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Key: { pk: this.apptPk(botId, date), sk }
+      })
+    );
+    return true;
+  }
+
+  static async listAppointmentsByCustomerPhone(botId, phone) {
+    const cleanPhone = String(phone || '').replace(/\D/g, '');
+    if (!cleanPhone) return [];
+
+    const result = await dynamoDB.send(
+      new QueryCommand({
+        TableName: TABLES.BOT_RECORDS,
+        IndexName: 'gsi1-index',
+        KeyConditionExpression: 'gsi1pk = :gpk AND begins_with(gsi1sk, :prefix)',
+        ExpressionAttributeValues: {
+          ':gpk': `BOT#${botId}#PHONE#${cleanPhone}`,
+          ':prefix': 'APPT#'
+        },
+        ScanIndexForward: false,
+        Limit: 20
+      })
+    );
+    return result.Items || [];
+  }
+
+  // =====================================================
+  // PRODUCTS (CATALOG & INVENTORY)
+  // =====================================================
+  static async listProducts(botId, { onlyActive = false } = {}) {
+    const result = await dynamoDB.send(
+      new QueryCommand({
+        TableName: TABLES.BOT_RECORDS,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: {
+          ':pk': this.prodPk(botId)
+        }
+      })
+    );
+
+    let items = result.Items || [];
+    if (onlyActive) {
+      items = items.filter((p) => p.active !== false);
+    }
+    return items.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  }
+
+  static async getProduct(botId, sku) {
+    const result = await dynamoDB.send(
+      new GetCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Key: { pk: this.prodPk(botId), sk: this.prodSk(sku) }
+      })
+    );
+    return result.Item || null;
+  }
+
+  static async upsertProduct(botId, productData) {
+    const now = nowColombiaISO();
+    const sku = normalizeSku(productData.sku || `PRD-${uuidv4().slice(0, 6)}`);
+    const existing = await this.getProduct(botId, sku);
+
+    const item = {
+      ...(existing || {}),
+      pk: this.prodPk(botId),
+      sk: this.prodSk(sku),
+      recordType: 'PROD',
+      botId,
+      sku,
+      name: String(productData.name || '').trim(),
+      category: String(productData.category || 'General').trim(),
+      description: String(productData.description || '').trim(),
+      price: Number(productData.price) || 0,
+      stock: Math.max(0, Number(productData.stock ?? 0)),
+      unit: String(productData.unit || 'unidad').trim(),
+      imageUrl: productData.imageUrl || '',
+      active: productData.active !== false,
+      gsi1pk: `BOT#${botId}#CAT#${String(productData.category || 'general').toLowerCase()}`,
+      gsi1sk: `PROD#${sku}`,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now
+    };
+
+    await dynamoDB.send(
+      new PutCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Item: item
+      })
+    );
+
+    return item;
+  }
+
+  static async deleteProduct(botId, sku) {
+    await dynamoDB.send(
+      new DeleteCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Key: { pk: this.prodPk(botId), sk: this.prodSk(sku) }
+      })
+    );
+    return true;
+  }
+
+  static async decrementProductStock(botId, sku, quantity = 1) {
+    const qty = Math.max(1, Number(quantity) || 1);
+    const now = nowColombiaISO();
+
+    const result = await dynamoDB.send(
+      new UpdateCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Key: { pk: this.prodPk(botId), sk: this.prodSk(sku) },
+        UpdateExpression: 'SET stock = stock - :qty, updatedAt = :now',
+        ConditionExpression: 'attribute_exists(sk) AND stock >= :qty',
+        ExpressionAttributeValues: {
+          ':qty': qty,
+          ':now': now
+        },
+        ReturnValues: 'ALL_NEW'
+      })
+    );
+
+    return result.Attributes;
+  }
+
+  static async incrementProductStock(botId, sku, quantity = 1) {
+    const qty = Math.max(1, Number(quantity) || 1);
+    const now = nowColombiaISO();
+
+    const result = await dynamoDB.send(
+      new UpdateCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Key: { pk: this.prodPk(botId), sk: this.prodSk(sku) },
+        UpdateExpression: 'SET stock = if_not_exists(stock, :zero) + :qty, updatedAt = :now',
+        ExpressionAttributeValues: {
+          ':zero': 0,
+          ':qty': qty,
+          ':now': now
+        },
+        ReturnValues: 'ALL_NEW'
+      })
+    );
+
+    return result.Attributes;
+  }
+
+  // =====================================================
+  // ORDERS
+  // =====================================================
+  static async listOrders(botId, limit = 50) {
+    const result = await dynamoDB.send(
+      new QueryCommand({
+        TableName: TABLES.BOT_RECORDS,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: {
+          ':pk': this.orderPk(botId)
+        },
+        ScanIndexForward: false,
+        Limit: limit
+      })
+    );
+    return result.Items || [];
+  }
+
+  static async createOrder(botId, orderData) {
+    const now = nowColombiaISO();
+    const orderId = orderData.orderId || `ORD-${uuidv4().slice(0, 6).toUpperCase()}`;
+    const sk = `${now}#${orderId}`;
+    const cleanPhone = orderData.customerPhone ? String(orderData.customerPhone).replace(/\D/g, '') : '';
+
+    const item = {
+      pk: this.orderPk(botId),
+      sk,
+      recordType: 'ORDER',
+      botId,
+      orderId,
+      items: Array.isArray(orderData.items) ? orderData.items : [],
+      subtotal: Number(orderData.subtotal) || 0,
+      deliveryFee: Number(orderData.deliveryFee) || 0,
+      total: Number(orderData.total) || 0,
+      customerName: orderData.customerName || '',
+      customerPhone: cleanPhone,
+      deliveryMode: orderData.deliveryMode || 'domicilio', // domicilio | retiro
+      address: orderData.address || '',
+      paymentMethod: orderData.paymentMethod || 'contra_entrega',
+      notes: orderData.notes || '',
+      status: orderData.status || 'pending', // pending | paid | shipped | completed | cancelled
+      channel: orderData.channel || 'whatsapp',
+      sessionId: orderData.sessionId || null,
+      ...(cleanPhone
+        ? {
+            gsi1pk: `BOT#${botId}#PHONE#${cleanPhone}`,
+            gsi1sk: `ORDER#${now}`
+          }
+        : {}),
+      createdAt: now,
+      updatedAt: now
+    };
+
+    await dynamoDB.send(
+      new PutCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Item: item
+      })
+    );
+
+    return item;
+  }
+
+  static async getOrder(botId, sk) {
+    const result = await dynamoDB.send(
+      new GetCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Key: { pk: this.orderPk(botId), sk }
+      })
+    );
+    return result.Item || null;
+  }
+
+  static async updateOrderStatus(botId, sk, status) {
+    const now = nowColombiaISO();
+    const result = await dynamoDB.send(
+      new UpdateCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Key: { pk: this.orderPk(botId), sk },
+        UpdateExpression: 'SET #status = :status, updatedAt = :now',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: { ':status': status, ':now': now },
+        ReturnValues: 'ALL_NEW'
+      })
+    );
+    return result.Attributes;
+  }
+}
+
+module.exports = BotRecordRepository;

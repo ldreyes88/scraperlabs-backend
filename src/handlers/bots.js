@@ -248,6 +248,20 @@ exports.updateBot = async (req, res, next) => {
         ...payload.channels,
         whatsapp: nextWa
       };
+
+      // Preservar configuración modular (citas / catálogo) si el formulario general del bot no la envió
+      if (payload.template === undefined && existing?.template !== undefined) {
+        payload.template = existing.template;
+      }
+      if (payload.capabilities === undefined && existing?.capabilities !== undefined) {
+        payload.capabilities = existing.capabilities;
+      }
+      if (payload.bookingConfig === undefined && existing?.bookingConfig !== undefined) {
+        payload.bookingConfig = existing.bookingConfig;
+      }
+      if (payload.commerceConfig === undefined && existing?.commerceConfig !== undefined) {
+        payload.commerceConfig = existing.commerceConfig;
+      }
     }
 
     const updated = await BotRepository.update(botId, payload);

@@ -17,6 +17,7 @@ const clientsHandler = require('./src/handlers/clients');
 const pipelinesHandler = require('./src/handlers/pipelines');
 const nodesHandler = require('./src/handlers/nodes');
 const botsHandler = require('./src/handlers/bots');
+const botOperationsHandler = require('./src/handlers/botOperations');
 const chatHandler = require('./src/handlers/chat');
 const whatsappHandler = require('./src/handlers/whatsapp');
 const aiEnrichHandler = require('./src/handlers/ai-enrich');
@@ -193,6 +194,23 @@ app.post('/api/bots', verifyAuth, botsHandler.createBot);
 app.put('/api/bots/:botId', verifyAuth, botsHandler.updateBot);
 app.delete('/api/bots/:botId', verifyAuth, botsHandler.deleteBot);
 app.post('/api/bots/:botId/train', verifyAuth, botsHandler.trainBot);
+
+// 🧩 Módulos Operativos Multi-Tenant (Single-Table ScraperLab-BotRecords: Citas, Productos, Pedidos)
+app.get('/api/bots/:botId/operations/config', verifyAuth, resolveTenant, botOperationsHandler.getOperationsConfig);
+app.put('/api/bots/:botId/operations/config', verifyAuth, resolveTenant, botOperationsHandler.updateOperationsConfig);
+app.get('/api/bots/:botId/appointments', verifyAuth, resolveTenant, botOperationsHandler.listAppointments);
+app.get('/api/bots/:botId/appointments/availability', verifyAuth, resolveTenant, botOperationsHandler.getAvailability);
+app.post('/api/bots/:botId/appointments', verifyAuth, resolveTenant, botOperationsHandler.createAppointment);
+app.put('/api/bots/:botId/appointments/status', verifyAuth, resolveTenant, botOperationsHandler.updateAppointmentStatus);
+app.delete('/api/bots/:botId/appointments', verifyAuth, resolveTenant, botOperationsHandler.deleteAppointment);
+app.get('/api/bots/:botId/products', verifyAuth, resolveTenant, botOperationsHandler.listProducts);
+app.post('/api/bots/:botId/products', verifyAuth, resolveTenant, botOperationsHandler.upsertProducts);
+app.put('/api/bots/:botId/products/:sku', verifyAuth, resolveTenant, botOperationsHandler.updateProduct);
+app.delete('/api/bots/:botId/products/:sku', verifyAuth, resolveTenant, botOperationsHandler.deleteProduct);
+app.get('/api/bots/:botId/orders', verifyAuth, resolveTenant, botOperationsHandler.listOrders);
+app.post('/api/bots/:botId/orders', verifyAuth, resolveTenant, botOperationsHandler.createOrder);
+app.put('/api/bots/:botId/orders/status', verifyAuth, resolveTenant, botOperationsHandler.updateOrderStatus);
+
 app.get('/api/chat/sessions', verifyAuth, resolveTenant, chatHandler.getAllSessions);
 app.get('/api/chat/bots/:botId/sessions', verifyAuth, resolveTenant, chatHandler.getBotSessions);
 

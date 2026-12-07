@@ -33,6 +33,7 @@ provider:
     NODES_TABLE_NAME: ScraperLab-Nodes
     BOTS_TABLE_NAME: ScraperLab-Bots
     BOT_KNOWLEDGE_TABLE_NAME: ScraperLab-BotKnowledge
+    BOT_RECORDS_TABLE_NAME: ScraperLab-BotRecords
     CHAT_SESSIONS_TABLE_NAME: ScraperLab-ChatSessions
     CARIBE_PARTES_PRODUCTS_TABLE_NAME: ScraperLab-Products-CaribePartes
     AGENT_TASKS_TABLE_NAME: ScraperLab-AgentTasks
@@ -60,6 +61,11 @@ provider:
     OFERTY_INTERNAL_API_URL: ${env:OFERTY_INTERNAL_API_URL, ''}
     OFERTY_INTERNAL_API_KEY: ${env:OFERTY_INTERNAL_API_KEY, ''}
     SCRAPERLAB_API_KEY: ${env:SCRAPERLAB_API_KEY, ''}
+
+    # Variables modo híbrido Cloud (GitHub Actions + Amazon Ergo Bedrock)
+    GITHUB_AGENT_TOKEN: ${env:GITHUB_AGENT_TOKEN, ''}
+    GITHUB_OWNER: ${env:GITHUB_OWNER, 'ldreyes88'}
+    GITHUB_AGENT_WORKFLOW_REPO: ${env:GITHUB_AGENT_WORKFLOW_REPO, 'scraperlabs-backend'}
     GEMINI_API_KEY: ${env:GEMINI_API_KEY, ''}
     TELEGRAM_NOTICE_TOKEN: ${env:TELEGRAM_NOTICE_TOKEN, ''}
     TELEGRAM_NOTICE_CHAT_ID: ${env:TELEGRAM_NOTICE_CHAT_ID, ''}
@@ -107,6 +113,8 @@ provider:
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.BOTS_TABLE_NAME}/index/*
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.BOT_KNOWLEDGE_TABLE_NAME}
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.BOT_KNOWLEDGE_TABLE_NAME}/index/*
+      - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.BOT_RECORDS_TABLE_NAME}
+      - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.BOT_RECORDS_TABLE_NAME}/index/*
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.CHAT_SESSIONS_TABLE_NAME}
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.CHAT_SESSIONS_TABLE_NAME}/index/*
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.CARIBE_PARTES_PRODUCTS_TABLE_NAME}

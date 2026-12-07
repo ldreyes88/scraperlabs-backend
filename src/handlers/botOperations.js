@@ -1,0 +1,380 @@
+// src/handlers/botOperations.js
+const BotRepository = require('../repositories/BotRepository');
+const BotRecordRepository = require('../repositories/BotRecordRepository');
+const BookingService = require('../services/BookingService');
+const CatalogService = require('../services/CatalogService');
+const { nowColombiaISO } = require('../utils/time');
+
+const ensureBotAccess = async (req, botId) => {
+  const bot = await BotRepository.getById(botId);
+  if (!bot) {
+    const err = new Error(`Bot ${botId} no encontrado`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const tenant = req.tenant;
+  if (tenant && !tenant.isAdmin && tenant.isEnterprise) {
+    if (!tenant.clientIds.includes(bot.clientId)) {
+      const err = new Error('No tienes permisos para administrar este bot');
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+  return bot;
+};
+
+/**
+ * GET /api/bots/:botId/operations/config
+ */
+exports.getOperationsConfig = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    const bot = await ensureBotAccess(req, botId);
+
+    return res.json({
+      success: true,
+      data: {
+        botId: bot.botId,
+        name: bot.name,
+        template: bot.template || 'services',
+        capabilities: Array.isArray(bot.capabilities) ? bot.capabilities : [],
+        bookingConfig: bot.bookingConfig || {
+          timezone: 'America/Bogota',
+          slotIntervalMin: 30,
+          services: [],
+          staff: []
+        },
+        commerceConfig: bot.commerceConfig || {
+          paymentMethods: ['contra_entrega', 'nequi'],
+          nequiNumber: '',
+          deliveryFee: 0,
+          pickupAddress: ''
+        }
+      }
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * PUT /api/bots/:botId/operations/config
+ */
+exports.updateOperationsConfig = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    await ensureBotAccess(req, botId);
+
+    const { template, capabilities, bookingConfig, commerceConfig } = req.body || {};
+    const updatePayload = {};
+    if (template !== undefined) updatePayload.template = template;
+    if (Array.isArray(capabilities)) updatePayload.capabilities = capabilities;
+    if (bookingConfig !== undefined) updatePayload.bookingConfig = bookingConfig;
+    if (commerceConfig !== undefined) updatePayload.commerceConfig = commerceConfig;
+
+    const updated = await BotRepository.update(botId, updatePayload);
+
+    return res.json({
+      success: true,
+      message: 'Configuración operativa del bot actualizada',
+      data: {
+        botId: updated.botId,
+        template: updated.template,
+        capabilities: updated.capabilities || [],
+        bookingConfig: updated.bookingConfig,
+        commerceConfig: updated.commerceConfig
+      }
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * GET /api/bots/:botId/appointments?date=YYYY-MM-DD&staffId=...
+ */
+exports.listAppointments = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    await ensureBotAccess(req, botId);
+
+    const date = req.query.date || nowColombiaISO().slice(0, 10);
+    const staffId = req.query.staffId || null;
+
+    const items = await BotRecordRepository.listAppointmentsByDate(botId, date, staffId);
+    return res.json({ success: true, data: items, date });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * GET /api/bots/:botId/appointments/availability?date=YYYY-MM-DD&staffId=...&serviceId=...
+ */
+exports.getAvailability = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    const bot = await ensureBotAccess(req, botId);
+
+    const date = req.query.date || nowColombiaISO().slice(0, 10);
+    const availability = await BookingService.getAvailableSlots(bot, date, {
+      staffId: req.query.staffId || null,
+      serviceId: req.query.serviceId || null
+    });
+
+    return res.json({ success: true, data: availability });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * POST /api/bots/:botId/appointments
+ */
+exports.createAppointment = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    const bot = await ensureBotAccess(req, botId);
+
+    const created = await BookingService.bookAppointment(bot, {
+      ...req.body,
+      channel: req.body?.channel || 'admin'
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Cita registrada exitosamente',
+      data: created
+    });
+  } catch (error) {
+    if (error.statusCode || error.code === 'SLOT_UNAVAILABLE' || error.code === 'SLOT_CONFLICT') {
+      return res.status(error.statusCode || 409).json({
+        success: false,
+        message: error.message,
+        alternatives: error.alternatives || []
+      });
+    }
+    next(error);
+  }
+};
+
+/**
+ * PUT /api/bots/:botId/appointments/status
+ */
+exports.updateAppointmentStatus = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    await ensureBotAccess(req, botId);
+
+    const { date, sk, status } = req.body || {};
+    if (!date || !sk || !status) {
+      return res.status(400).json({ success: false, message: 'date, sk y status son obligatorios' });
+    }
+
+    const updated = await BotRecordRepository.updateAppointmentStatus(botId, date, sk, status);
+    return res.json({ success: true, data: updated });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * DELETE /api/bots/:botId/appointments
+ */
+exports.deleteAppointment = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    await ensureBotAccess(req, botId);
+
+    const { date, sk } = req.query;
+    if (!date || !sk) {
+      return res.status(400).json({ success: false, message: 'date y sk son obligatorios' });
+    }
+
+    await BotRecordRepository.deleteAppointment(botId, date, sk);
+    return res.json({ success: true, message: 'Registro eliminado' });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * GET /api/bots/:botId/products
+ */
+exports.listProducts = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    await ensureBotAccess(req, botId);
+
+    const products = await BotRecordRepository.listProducts(botId);
+    return res.json({ success: true, data: products, total: products.length });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * POST /api/bots/:botId/products (acepta objeto individual o { products: [...] } para carga masiva)
+ */
+exports.upsertProducts = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    await ensureBotAccess(req, botId);
+
+    if (Array.isArray(req.body?.products)) {
+      const saved = [];
+      for (const item of req.body.products) {
+        if (!item?.name) continue;
+        const created = await BotRecordRepository.upsertProduct(botId, item);
+        saved.push(created);
+      }
+      return res.status(201).json({
+        success: true,
+        message: `${saved.length} producto(s) guardados exitosamente`,
+        data: saved
+      });
+    }
+
+    if (!req.body?.name) {
+      return res.status(400).json({ success: false, message: 'El nombre del producto es requerido' });
+    }
+
+    const saved = await BotRecordRepository.upsertProduct(botId, req.body);
+    return res.status(201).json({
+      success: true,
+      message: 'Producto guardado exitosamente',
+      data: saved
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * PUT /api/bots/:botId/products/:sku
+ */
+exports.updateProduct = async (req, res, next) => {
+  try {
+    const { botId, sku } = req.params;
+    await ensureBotAccess(req, botId);
+
+    const saved = await BotRecordRepository.upsertProduct(botId, { ...req.body, sku });
+    return res.json({ success: true, data: saved });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * DELETE /api/bots/:botId/products/:sku
+ */
+exports.deleteProduct = async (req, res, next) => {
+  try {
+    const { botId, sku } = req.params;
+    await ensureBotAccess(req, botId);
+
+    await BotRecordRepository.deleteProduct(botId, sku);
+    return res.json({ success: true, message: `Producto ${sku} eliminado` });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * GET /api/bots/:botId/orders
+ */
+exports.listOrders = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    await ensureBotAccess(req, botId);
+
+    const limit = parseInt(req.query.limit, 10) || 50;
+    const orders = await BotRecordRepository.listOrders(botId, limit);
+    return res.json({ success: true, data: orders, total: orders.length });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * POST /api/bots/:botId/orders
+ */
+exports.createOrder = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    const bot = await ensureBotAccess(req, botId);
+
+    const order = await CatalogService.createOrderWithStockDeduction(bot, {
+      ...req.body,
+      channel: req.body?.channel || 'admin'
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Pedido registrado y stock actualizado',
+      data: order
+    });
+  } catch (error) {
+    if (error.statusCode || error.code === 'INSUFFICIENT_STOCK') {
+      return res.status(error.statusCode || 409).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * PUT /api/bots/:botId/orders/status
+ */
+exports.updateOrderStatus = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    await ensureBotAccess(req, botId);
+
+    const { sk, status } = req.body || {};
+    if (!sk || !status) {
+      return res.status(400).json({ success: false, message: 'sk y status son obligatorios' });
+    }
+
+    const updated = await CatalogService.updateOrderStatus(botId, sk, status);
+    return res.json({ success: true, data: updated });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
