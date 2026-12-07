@@ -151,7 +151,7 @@ class AgentOrchestratorService {
     }
 
     // 3. AGENTE 1: Triage & Router (Clasificación de Intención)
-    const triageResult = await this.routeIntent(message, conversationHistory, bot, mode);
+    const triageResult = await this.routeIntent(message, conversationHistory, bot, mode, session);
     console.log(`[Orchestrator] Intención detectada: ${triageResult.intent} (Confianza: ${triageResult.confidence})`);
 
     let reply = '';
@@ -456,7 +456,7 @@ No se encontraron coincidencias exactas en inventario para los términos actuale
   /**
    * Router Agent: Clasifica la intención y extrae entidades del mensaje
    */
-  static async routeIntent(message, history = [], bot) {
+  static async routeIntent(message, history = [], bot, mode = null, session = null) {
     const isOferty = bot.botId === 'oferty' || bot.clientId === 'oferty';
     const hideArchitecture = bot.hideArchitecture !== false;
     const restrictOffTopic = bot.restrictOffTopic !== false;
@@ -535,11 +535,40 @@ No se encontraron coincidencias exactas en inventario para los términos actuale
       ? (bot.bookingConfig?.staff || []).map(s => s.name).join(', ')
       : '';
 
+    const pendingBooking = session?.metadata?.pendingBooking || null;
+    const isShortAffirmative = /^(si|sí|dale|listo|ok|okay|confirmo|confirmar|de una|perfecto|claro|agenda|agendalo|agéndalo|correcto)[!.,\s]*$/i.test(cleanMsg);
+
+    // Atajo determinista: si ya existe un borrador completo de cita en la sesión y el cliente dice "sí/confirmo/dale",
+    // evitar que el LLM pierda el contexto y pasar directo a BOOKING con confirmAction: true.
+    if (
+      hasModularAppointments &&
+      pendingBooking &&
+      pendingBooking.date &&
+      pendingBooking.time &&
+      isShortAffirmative
+    ) {
+      return {
+        intent: 'BOOKING',
+        confidence: 1.0,
+        entities: {
+          bookingAction: pendingBooking.bookingAction || 'book',
+          serviceName: pendingBooking.serviceName || null,
+          staffName: pendingBooking.staffName || null,
+          date: pendingBooking.date,
+          time: pendingBooking.time,
+          customerName: pendingBooking.customerName || null,
+          customerPhone: pendingBooking.customerPhone || null,
+          confirmAction: true
+        }
+      };
+    }
+
     const prompt = isModularBot
       ? `Actúa como el clasificador de intenciones del bot "${bot.name}".
 Fecha actual en Colombia: ${todayColombia}.
 Módulos activos del negocio: ${capabilities.join(', ')}.
 ${hasModularAppointments ? `Servicios configurados: ${modularServicesList || 'No configurados'}\nEspecialistas/Barberos: ${modularStaffList || 'No configurados'}` : ''}
+${pendingBooking ? `Borrador de cita en curso en esta sesión: ${JSON.stringify(pendingBooking)}` : ''}
 
 Historial reciente:
 ${(history || []).slice(-5).map(h => `${h.role}: ${h.content}`).join('\n')}
@@ -547,7 +576,7 @@ ${(history || []).slice(-5).map(h => `${h.role}: ${h.content}`).join('\n')}
 Último mensaje del cliente: "${message}"
 
 Categorías:
-${hasModularAppointments ? '1. "BOOKING": Si el cliente pregunta por horarios disponibles, barberos/especialistas, servicios/precios de citas, quiere agendar/reservar una cita, elige fecha/hora/barbero o confirma una reserva.' : ''}
+${hasModularAppointments ? '1. "BOOKING": Si el cliente pregunta por horarios disponibles, barberos/especialistas, servicios/precios de citas, quiere agendar/reservar, CANCELAR o REPROGRAMAR/CAMBIAR una cita, elige fecha/hora/barbero o confirma una reserva.' : ''}
 ${hasModularCatalog ? '2. "CATALOG": Si el cliente pregunta por productos, catálogo, precios, disponibilidad o stock.' : ''}
 ${hasModularCatalog ? '3. "ORDER": Si el cliente quiere comprar/pedir un producto específico, indica cantidad, dirección de entrega, retiro en tienda o confirma su pedido.' : ''}
 4. "WHATSAPP": ÚNICAMENTE si pide hablar explícitamente con un humano/asesor real o expresa clara frustración.
@@ -558,13 +587,15 @@ ${hasModularCatalog ? '3. "ORDER": Si el cliente quiere comprar/pedir un product
 Reglas de extracción:
 - Si menciona "hoy" usa ${todayColombia}; si menciona "mañana" o un día de la semana, calcula la fecha exacta YYYY-MM-DD tomando como referencia ${todayColombia}.
 - Convierte horas a formato 24h HH:MM (ej: "3pm" -> "15:00", "9:30 am" -> "09:30").
-- Marca "confirmAction": true SOLO si el cliente ya confirmó expresamente que desea agendar/comprar con los datos indicados.
+- En "bookingAction" usa "cancel" si pide cancelar su cita, "reschedule" si pide cambiar/mover/reprogramar una cita ya existente, o "book" para agendar/consultar disponibilidad.
+- Marca "confirmAction": true si el cliente confirma que desea agendar, cancelar, reprogramar o comprar (ej: "sí", "confirmo", "dale", "agéndalo", "cancélala").
 
 Devuelve exclusivamente este JSON:
 {
   "intent": "${hasModularAppointments ? 'BOOKING" | "' : ''}${hasModularCatalog ? 'CATALOG" | "ORDER" | "' : ''}INFO" | "GREETING" | "WHATSAPP" | "RESTRICTED",
   "confidence": 0.95,
   "entities": {
+    "bookingAction": "book" | "cancel" | "reschedule",
     "serviceName": null,
     "staffName": null,
     "date": null,
@@ -891,25 +922,167 @@ Instrucciones obligatorias:
 
   /**
    * Módulo Modular de Citas & Agenda (Barberías, Spas, Consultorios, Talleres)
-   * 100% determinista: consulta disponibilidad real en ScraperLab-BotRecords y agenda atómicamente.
+   * 100% determinista: mantiene borrador en sesión (pendingBooking), soporta cancelar/reprogramar
+   * y agenda atómicamente multi-slot en ScraperLab-BotRecords.
    */
   static async handleModularBooking({ message, history = [], bot, entities = {}, session, userContact, channel, sessionId }) {
     const config = BookingService.getBookingConfig(bot);
     const today = nowColombiaISO().slice(0, 10);
-    const targetDate = entities.date && /^\d{4}-\d{2}-\d{2}$/.test(entities.date) ? entities.date : today;
-    const customerName = entities.customerName || session?.leadData?.name || userContact?.name || '';
-    const customerPhone = entities.customerPhone || session?.leadData?.phone || userContact?.phone || '';
+    const prevDraft = session?.metadata?.pendingBooking || {};
 
-    const matchedService = entities.serviceName ? BookingService.findService(bot, entities.serviceName) : config.services[0];
-    const matchedStaff = entities.staffName ? BookingService.findStaff(bot, entities.staffName) : null;
+    const bookingAction = entities.bookingAction || prevDraft.bookingAction || 'book';
+    const customerName = entities.customerName || prevDraft.customerName || session?.leadData?.name || userContact?.name || '';
+    const customerPhone = entities.customerPhone || prevDraft.customerPhone || session?.leadData?.phone || userContact?.phone || '';
 
-    // 1. Si tenemos fecha, hora, servicio y barbero (o el único barbero disponible) y el cliente confirma -> agendar atómicamente
+    // =====================================================
+    // A. FLUJO DE CANCELACIÓN POR WHATSAPP / WEB
+    // =====================================================
+    if (bookingAction === 'cancel') {
+      if (!customerPhone) {
+        return {
+          reply: 'Para ubicar y cancelar tu cita, por favor indícame el número de teléfono o WhatsApp con el que la agendaste.',
+          action: 'BOOKING_CANCEL_NEED_PHONE',
+          actionData: {}
+        };
+      }
+
+      const upcoming = await BookingService.getUpcomingAppointmentsByPhone(bot.botId, customerPhone);
+      if (upcoming.length === 0) {
+        return {
+          reply: `No encontré citas activas próximas asociadas a tu número en *${bot.name}*. Si deseas agendar una nueva cita, dime qué día y hora prefieres.`,
+          action: 'BOOKING_NONE_FOUND',
+          actionData: {}
+        };
+      }
+
+      const targetAppt = upcoming[0];
+      await BookingService.cancelAppointment(bot, {
+        date: targetAppt.date,
+        sk: targetAppt.sk,
+        reason: message,
+        channel,
+        sessionId
+      });
+      await ChatSessionRepository.updateMetadata(sessionId, { pendingBooking: null }).catch(() => {});
+
+      return {
+        reply: `✅ Tu cita *#${targetAppt.appointmentId}* (*${targetAppt.serviceName}* con *${targetAppt.staffName}* el *${targetAppt.date}* a las *${targetAppt.time}*) ha sido *cancelada* y el horario quedó liberado.\n\nCuando desees agendar de nuevo, solo escríbenos por aquí.`,
+        action: 'BOOKING_CANCELLED',
+        actionData: { appointment: targetAppt }
+      };
+    }
+
+    // =====================================================
+    // B. FLUJO DE REPROGRAMACIÓN SEGURA (reserva nuevo -> cancela anterior)
+    // =====================================================
+    if (bookingAction === 'reschedule') {
+      if (!customerPhone) {
+        return {
+          reply: 'Para reprogramar tu cita, por favor compárteme el número de teléfono con el que la agendaste.',
+          action: 'BOOKING_RESCHEDULE_NEED_PHONE',
+          actionData: {}
+        };
+      }
+
+      const upcoming = await BookingService.getUpcomingAppointmentsByPhone(bot.botId, customerPhone);
+      if (upcoming.length === 0) {
+        return {
+          reply: `No encontré citas activas próximas para reprogramar en *${bot.name}*. ¿Deseas agendar una cita nueva?`,
+          action: 'BOOKING_NONE_FOUND',
+          actionData: {}
+        };
+      }
+
+      const existingAppt = upcoming[0];
+      const newDate = entities.date && /^\d{4}-\d{2}-\d{2}$/.test(entities.date) ? entities.date : (prevDraft.date || existingAppt.date);
+      const newTime = entities.time || prevDraft.time || null;
+      const requestedStaff = entities.staffName ? BookingService.findStaff(bot, entities.staffName) : null;
+
+      if (newDate && newTime) {
+        try {
+          const moved = await BookingService.rescheduleAppointment(bot, {
+            existingAppt,
+            newDate,
+            newTime,
+            newStaffId: requestedStaff?.id || existingAppt.staffId,
+            channel,
+            sessionId
+          });
+          await ChatSessionRepository.updateMetadata(sessionId, { pendingBooking: null }).catch(() => {});
+
+          return {
+            reply: `✅ *¡Cita reprogramada exitosamente en ${bot.name}!*\n\n• *Nuevo código:* #${moved.appointmentId}\n• *Servicio:* ${moved.serviceName}\n• *Especialista:* ${moved.staffName}\n• *Nueva fecha:* ${moved.date}\n• *Nueva hora:* ${moved.time}\n\nTu horario anterior (${existingAppt.date} ${existingAppt.time}) quedó liberado automáticamente.`,
+            action: 'BOOKING_RESCHEDULED',
+            actionData: { oldAppointment: existingAppt, newAppointment: moved }
+          };
+        } catch (moveErr) {
+          if (moveErr.code === 'SLOT_UNAVAILABLE' || moveErr.code === 'SLOT_CONFLICT') {
+            return {
+              reply: `No pude mover tu cita porque ${moveErr.message} Tu cita actual (${existingAppt.date} a las ${existingAppt.time}) sigue intacta. ¿Qué otro horario prefieres?`,
+              action: 'BOOKING_SLOT_UNAVAILABLE',
+              actionData: { alternatives: moveErr.alternatives || [] }
+            };
+          }
+          console.error('[ModularBooking] Error reprogramando:', moveErr.message);
+        }
+      }
+
+      // Mostrar disponibilidad real para ayudar a elegir la nueva hora
+      const avail = await BookingService.getAvailableSlots(bot, newDate, {
+        staffId: requestedStaff?.id || existingAppt.staffId,
+        serviceId: existingAppt.serviceId
+      });
+      const freeSlots = avail.staffAvailability[0]?.slots?.slice(0, 8) || [];
+      await ChatSessionRepository.updateMetadata(sessionId, {
+        pendingBooking: {
+          bookingAction: 'reschedule',
+          date: newDate,
+          staffName: requestedStaff?.name || existingAppt.staffName
+        }
+      }).catch(() => {});
+
+      return {
+        reply: freeSlots.length > 0
+          ? `Tienes agendado *${existingAppt.serviceName}* con *${existingAppt.staffName}* el *${existingAppt.date}* a las *${existingAppt.time}*.\n\nHorarios libres para el *${newDate}*: ${freeSlots.join(', ')}.\n\n¿A qué hora deseas pasarla?`
+          : `Tienes agendado *${existingAppt.serviceName}* con *${existingAppt.staffName}* el *${existingAppt.date}* a las *${existingAppt.time}*. No hay más espacios libres el *${newDate}*. ¿Para qué otra fecha te gustaría moverla?`,
+        action: 'BOOKING_RESCHEDULE_OPTIONS',
+        actionData: { existingAppt, freeSlots }
+      };
+    }
+
+    // =====================================================
+    // C. FLUJO DE AGENDAMIENTO CON BORRADOR PERSISTENTE (pendingBooking)
+    // =====================================================
+    const draftDate =
+      entities.date && /^\d{4}-\d{2}-\d{2}$/.test(entities.date)
+        ? entities.date
+        : prevDraft.date || null;
+    const draftTime = entities.time || prevDraft.time || null;
+    const draftServiceName = entities.serviceName || prevDraft.serviceName || null;
+    const draftStaffName = entities.staffName || prevDraft.staffName || null;
+
+    const matchedService = draftServiceName ? BookingService.findService(bot, draftServiceName) : config.services[0];
+    const matchedStaff = draftStaffName ? BookingService.findStaff(bot, draftStaffName) : null;
     const effectiveStaff = matchedStaff || (config.staff.length === 1 ? config.staff[0] : null);
-    if (entities.confirmAction && entities.date && entities.time && effectiveStaff && matchedService) {
+
+    // Persistir el progreso del borrador en la sesión para que en el siguiente turno ("sí/dale") no se pierda nada
+    const updatedDraft = {
+      bookingAction: 'book',
+      serviceName: matchedService?.name || draftServiceName || null,
+      staffName: effectiveStaff?.name || draftStaffName || null,
+      date: draftDate,
+      time: draftTime,
+      customerName: customerName || null,
+      customerPhone: customerPhone || null
+    };
+    await ChatSessionRepository.updateMetadata(sessionId, { pendingBooking: updatedDraft }).catch(() => {});
+
+    // 1. Si tenemos fecha, hora, servicio y barbero y el cliente confirma -> agendar atómicamente multi-slot
+    if (entities.confirmAction && draftDate && draftTime && effectiveStaff && matchedService) {
       try {
         const booked = await BookingService.bookAppointment(bot, {
-          date: entities.date,
-          time: entities.time,
+          date: draftDate,
+          time: draftTime,
           staffId: effectiveStaff.id,
           staffName: effectiveStaff.name,
           serviceId: matchedService.id,
@@ -920,6 +1093,9 @@ Instrucciones obligatorias:
           channel,
           sessionId
         });
+
+        // Limpiar borrador una vez confirmada la cita
+        await ChatSessionRepository.updateMetadata(sessionId, { pendingBooking: null }).catch(() => {});
 
         const priceText = booked.price > 0 ? ` ($${booked.price.toLocaleString('es-CO')})` : '';
         return {
@@ -940,6 +1116,7 @@ Instrucciones obligatorias:
     }
 
     // 2. Consultar disponibilidad determinista real para la fecha
+    const targetDate = draftDate || today;
     let availability = { date: targetDate, staffAvailability: [], totalAvailableSlots: 0 };
     try {
       availability = await BookingService.getAvailableSlots(bot, targetDate, {
@@ -969,10 +1146,8 @@ ${servicesSummary || 'No hay servicios configurados aún.'}
 === DISPONIBILIDAD REAL PARA ${targetDate} (DYNAMODB - NO INVENTES OTROS HORARIOS) ===
 ${slotsSummary || 'No hay especialistas con horario configurado para este día.'}
 
-Datos del cliente ya conocidos:
-- Nombre: ${customerName || 'Aún no indicado'}
-- Teléfono: ${customerPhone || 'Aún no indicado'}
-- Entidades detectadas en el último mensaje: ${JSON.stringify(entities)}
+Borrador acumulado de la cita hasta ahora:
+${JSON.stringify(updatedDraft, null, 2)}
 
 Historial reciente:
 ${(history || []).slice(-6).map(h => `${h.role}: ${h.content}`).join('\n')}
@@ -982,7 +1157,7 @@ ${(history || []).slice(-6).map(h => `${h.role}: ${h.content}`).join('\n')}
 Instrucciones obligatorias:
 1. Muestra ÚNICAMENTE servicios, especialistas y horarios que aparezcan en los bloques de DATOS REALES arriba. NUNCA inventes horarios ni precios.
 2. Si el cliente no ha elegido servicio, barbero/especialista, fecha u hora, ayúdale proponiendo las opciones reales disponibles de forma clara y ordenada.
-3. Si ya eligió servicio, especialista, fecha y hora que SÍ está en la lista de disponibles, pídele una confirmación breve (y su nombre si falta) para dejar la cita agendada de inmediato.
+3. Si ya eligió servicio, especialista, fecha y hora que SÍ está en la lista de disponibles, muéstrale el resumen (servicio, barbero, fecha y hora) y pídele que responda *"Sí"* para dejar la cita confirmada de inmediato.
 4. Usa *asterisco simple* para negritas en WhatsApp, nunca **doble**. Sé amable, claro y conciso.`;
 
     try {
@@ -993,7 +1168,7 @@ Instrucciones obligatorias:
       return {
         reply: reply.trim(),
         action: 'BOOKING_AVAILABILITY',
-        actionData: { date: targetDate, availability }
+        actionData: { date: targetDate, availability, pendingBooking: updatedDraft }
       };
     } catch (err) {
       return {

@@ -152,6 +152,37 @@ class ChatSessionRepository {
   }
 
   /**
+   * Actualizar metadata de la sesión (ej: pendingBooking para flujos multi-turno)
+   */
+  static async updateMetadata(sessionId, partialMetadata = {}) {
+    try {
+      const now = nowColombiaISO();
+      const current = await this.getById(sessionId);
+      const mergedMetadata = {
+        ...(current?.metadata || {}),
+        ...partialMetadata
+      };
+
+      await dynamoDB.send(
+        new UpdateCommand({
+          TableName: TABLES.CHAT_SESSIONS,
+          Key: { sessionId },
+          UpdateExpression: 'SET metadata = :meta, updatedAt = :now',
+          ExpressionAttributeValues: {
+            ':meta': mergedMetadata,
+            ':now': now
+          }
+        })
+      );
+
+      return mergedMetadata;
+    } catch (error) {
+      console.error(`Error actualizando metadata en sesión ${sessionId}:`, error);
+      throw error;
+    }
+  }
+
+  /**
    * Actualizar estado de control humano de la sesión (takeover)
    */
   static async updateTakeover(sessionId, { humanTakeover = true, agentName = 'Asesor Humano' }) {

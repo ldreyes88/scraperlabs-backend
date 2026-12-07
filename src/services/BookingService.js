@@ -211,7 +211,17 @@ class BookingService {
 
     const resolvedStaffId = staffMember?.id || staffId;
     const resolvedStaffName = staffMember?.name || staffName || resolvedStaffId;
-    const durationMin = Number(service?.durationMin) || config.slotIntervalMin;
+    const durationMin =
+      recordType === 'BLOCK'
+        ? Math.max(config.slotIntervalMin, Number(payload.durationMin) || 60)
+        : Number(service?.durationMin) || config.slotIntervalMin;
+
+    // Calcular todos los sub-slots que ocupa esta cita/bloqueo para transacción atómica multi-slot
+    const startMin = timeToMinutes(time);
+    const occupiedSlotTimes = [];
+    for (let cursor = startMin; cursor < startMin + durationMin; cursor += config.slotIntervalMin) {
+      occupiedSlotTimes.push(minutesToTime(cursor));
+    }
 
     // Si es una cita normal (no bloqueo manual), verificar disponibilidad real
     if (recordType !== 'BLOCK') {
@@ -240,11 +250,12 @@ class BookingService {
         date,
         time,
         durationMin,
+        occupiedSlotTimes,
         staffId: resolvedStaffId,
         staffName: resolvedStaffName,
         serviceId: service?.id || serviceId || null,
         serviceName: service?.name || serviceName || (recordType === 'BLOCK' ? 'Bloqueo de horario' : 'Cita'),
-        price: Number(service?.price) || 0,
+        price: recordType === 'BLOCK' ? 0 : Number(service?.price) || 0,
         customerName,
         customerPhone,
         notes,
@@ -252,8 +263,8 @@ class BookingService {
         sessionId
       });
     } catch (dbErr) {
-      if (dbErr.name === 'ConditionalCheckFailedException') {
-        const err = new Error(`Ese horario (${date} ${time} con ${resolvedStaffName}) acaba de ser reservado por otra persona.`);
+      if (dbErr.name === 'ConditionalCheckFailedException' || dbErr.name === 'TransactionCanceledException') {
+        const err = new Error(`Ese horario (${date} ${time} con ${resolvedStaffName}) acaba de ser reservado o bloqueado.`);
         err.code = 'SLOT_CONFLICT';
         throw err;
       }
@@ -283,6 +294,82 @@ class BookingService {
     }
 
     return created;
+  }
+
+  /**
+   * Consulta citas futuras activas de un cliente por su número de WhatsApp/teléfono.
+   */
+  static async getUpcomingAppointmentsByPhone(botId, phone) {
+    const all = await BotRecordRepository.listAppointmentsByCustomerPhone(botId, phone);
+    const today = getTodayColombia();
+    return all
+      .filter((a) => a.status === 'confirmed' && a.recordType !== 'BLOCK' && a.recordType !== 'SLOT_LOCK')
+      .filter((a) => a.date > today.date || (a.date === today.date && a.time >= today.time))
+      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+  }
+
+  /**
+   * Cancela una cita (liberando todos sus sub-slots atómicamente) y avisa al dueño.
+   */
+  static async cancelAppointment(bot, { date, sk, reason = 'Cancelada por el cliente', channel = 'whatsapp', sessionId = null }) {
+    const existing = await BotRecordRepository.getAppointment(bot.botId, date, sk);
+    if (!existing) {
+      throw new Error('No se encontró la cita a cancelar');
+    }
+
+    const cancelled = await BotRecordRepository.updateAppointmentStatus(bot.botId, date, sk, 'cancelled');
+
+    if (bot?.channels?.whatsapp?.notifyLeads || bot?.channels?.whatsapp?.leadNotificationNumber) {
+      try {
+        const WhatsAppService = require('./WhatsAppService');
+        await WhatsAppService.sendLeadNotification({
+          bot,
+          sessionId: sessionId || existing.appointmentId,
+          channel,
+          leadData: {
+            name: existing.customerName || 'Cliente',
+            phone: existing.customerPhone || null,
+            projectSummary: `❌ Cita #${existing.appointmentId} CANCELADA: ${existing.serviceName} con ${existing.staffName} (${existing.date} ${existing.time})`
+          },
+          lastMessage: reason,
+          reason: 'lead_updated'
+        });
+      } catch (notifyErr) {
+        console.warn('[BookingService] Advertencia enviando alerta de cancelación:', notifyErr.message);
+      }
+    }
+
+    return cancelled;
+  }
+
+  /**
+   * Reprograma una cita de forma segura: primero reserva el nuevo horario atómicamente
+   * y SOLO si tiene éxito cancela la cita anterior (nunca deja al cliente sin cita).
+   */
+  static async rescheduleAppointment(bot, { existingAppt, newDate, newTime, newStaffId = null, channel = 'whatsapp', sessionId = null }) {
+    const targetStaffId = newStaffId || existingAppt.staffId;
+    const targetStaffName = newStaffId
+      ? this.findStaff(bot, newStaffId)?.name || newStaffId
+      : existingAppt.staffName;
+
+    const newAppt = await this.bookAppointment(bot, {
+      date: newDate,
+      time: newTime,
+      staffId: targetStaffId,
+      staffName: targetStaffName,
+      serviceId: existingAppt.serviceId,
+      serviceName: existingAppt.serviceName,
+      customerName: existingAppt.customerName,
+      customerPhone: existingAppt.customerPhone,
+      notes: `Reprogramada desde ${existingAppt.date} ${existingAppt.time}`,
+      channel,
+      sessionId
+    });
+
+    // Liberar la cita anterior sin duplicar alertas innecesarias
+    await BotRecordRepository.updateAppointmentStatus(bot.botId, existingAppt.date, existingAppt.sk, 'cancelled');
+
+    return newAppt;
   }
 }
 

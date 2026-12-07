@@ -5,7 +5,8 @@ const {
   PutCommand,
   QueryCommand,
   UpdateCommand,
-  DeleteCommand
+  DeleteCommand,
+  TransactWriteCommand
 } = require('@aws-sdk/lib-dynamodb');
 const { v4: uuidv4 } = require('uuid');
 const { nowColombiaISO } = require('../utils/time');
@@ -50,9 +51,9 @@ class BotRecordRepository {
   }
 
   // =====================================================
-  // APPOINTMENTS & BLOCKS
+  // APPOINTMENTS & BLOCKS (con bloqueo atómico multi-slot)
   // =====================================================
-  static async listAppointmentsByDate(botId, date, staffId = null) {
+  static async listAppointmentsByDate(botId, date, staffId = null, { includeLocks = false } = {}) {
     const pk = this.apptPk(botId, date);
     const params = {
       TableName: TABLES.BOT_RECORDS,
@@ -64,7 +65,21 @@ class BotRecordRepository {
     };
 
     const result = await dynamoDB.send(new QueryCommand(params));
-    return (result.Items || []).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+    let items = result.Items || [];
+    if (!includeLocks) {
+      items = items.filter((item) => item.recordType !== 'SLOT_LOCK');
+    }
+    return items.sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+  }
+
+  static async getAppointment(botId, date, sk) {
+    const result = await dynamoDB.send(
+      new GetCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Key: { pk: this.apptPk(botId, date), sk }
+      })
+    );
+    return result.Item || null;
   }
 
   static async createAppointment(botId, appt) {
@@ -72,8 +87,14 @@ class BotRecordRepository {
     const appointmentId = appt.appointmentId || uuidv4().slice(0, 8).toUpperCase();
     const isBlock = appt.recordType === 'BLOCK';
     const pk = this.apptPk(botId, appt.date);
-    const sk = this.apptSk(appt.staffId, appt.time, isBlock);
+    // Tanto citas como bloqueos usan el mismo espacio de claves STAFF#<staffId>#<HH:MM>
+    // para que un bloqueo colisione atómicamente con una cita en DynamoDB.
+    const sk = this.apptSk(appt.staffId, appt.time, false);
     const cleanPhone = appt.customerPhone ? String(appt.customerPhone).replace(/\D/g, '') : '';
+    const extraSlotTimes = Array.isArray(appt.occupiedSlotTimes)
+      ? appt.occupiedSlotTimes.filter((t) => t && t !== appt.time)
+      : [];
+    const lockSks = extraSlotTimes.map((t) => this.apptSk(appt.staffId, t, false));
 
     const item = {
       pk,
@@ -84,6 +105,7 @@ class BotRecordRepository {
       date: appt.date,
       time: appt.time,
       durationMin: Number(appt.durationMin) || 30,
+      lockSks,
       staffId: normalizeStaffId(appt.staffId),
       staffName: appt.staffName || appt.staffId,
       serviceId: appt.serviceId || null,
@@ -95,7 +117,7 @@ class BotRecordRepository {
       status: appt.status || (isBlock ? 'blocked' : 'confirmed'), // confirmed | completed | cancelled | blocked
       channel: appt.channel || 'admin',
       sessionId: appt.sessionId || null,
-      ...(cleanPhone
+      ...(cleanPhone && !isBlock
         ? {
             gsi1pk: `BOT#${botId}#PHONE#${cleanPhone}`,
             gsi1sk: `APPT#${appt.date}#${appt.time}`
@@ -105,27 +127,81 @@ class BotRecordRepository {
       updatedAt: now
     };
 
-    // Bloqueo atómico: evita doble reserva si ya existe una cita activa en ese mismo pk/sk
-    // Permitimos sobrescribir si el registro previo estaba cancelado.
-    await dynamoDB.send(
-      new PutCommand({
-        TableName: TABLES.BOT_RECORDS,
-        Item: item,
-        ConditionExpression: 'attribute_not_exists(sk) OR #status = :cancelled',
-        ExpressionAttributeNames: { '#status': 'status' },
-        ExpressionAttributeValues: { ':cancelled': 'cancelled' }
-      })
-    );
+    const transactItems = [
+      {
+        Put: {
+          TableName: TABLES.BOT_RECORDS,
+          Item: item,
+          ConditionExpression: 'attribute_not_exists(sk) OR #status = :cancelled',
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: { ':cancelled': 'cancelled' }
+        }
+      },
+      ...extraSlotTimes.map((slotTime, idx) => ({
+        Put: {
+          TableName: TABLES.BOT_RECORDS,
+          Item: {
+            pk,
+            sk: lockSks[idx],
+            recordType: 'SLOT_LOCK',
+            botId,
+            appointmentId,
+            parentSk: sk,
+            date: appt.date,
+            time: slotTime,
+            staffId: normalizeStaffId(appt.staffId),
+            status: item.status,
+            createdAt: now,
+            updatedAt: now
+          },
+          ConditionExpression: 'attribute_not_exists(sk) OR #status = :cancelled',
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: { ':cancelled': 'cancelled' }
+        }
+      }))
+    ];
+
+    // Transacción atómica: bloquea el slot inicial y todos los sub-slots que cubre la duración
+    await dynamoDB.send(new TransactWriteCommand({ TransactItems: transactItems }));
 
     return item;
   }
 
   static async updateAppointmentStatus(botId, date, sk, status) {
     const now = nowColombiaISO();
+    const pk = this.apptPk(botId, date);
+    const existing = await this.getAppointment(botId, date, sk);
+    const lockSks = Array.isArray(existing?.lockSks) ? existing.lockSks : [];
+
+    if (lockSks.length > 0) {
+      const transactItems = [
+        {
+          Update: {
+            TableName: TABLES.BOT_RECORDS,
+            Key: { pk, sk },
+            UpdateExpression: 'SET #status = :status, updatedAt = :now',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: { ':status': status, ':now': now }
+          }
+        },
+        ...lockSks.map((lockSk) => ({
+          Update: {
+            TableName: TABLES.BOT_RECORDS,
+            Key: { pk, sk: lockSk },
+            UpdateExpression: 'SET #status = :status, updatedAt = :now',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: { ':status': status, ':now': now }
+          }
+        }))
+      ];
+      await dynamoDB.send(new TransactWriteCommand({ TransactItems: transactItems }));
+      return { ...(existing || { pk, sk }), status, updatedAt: now };
+    }
+
     const result = await dynamoDB.send(
       new UpdateCommand({
         TableName: TABLES.BOT_RECORDS,
-        Key: { pk: this.apptPk(botId, date), sk },
+        Key: { pk, sk },
         UpdateExpression: 'SET #status = :status, updatedAt = :now',
         ExpressionAttributeNames: { '#status': 'status' },
         ExpressionAttributeValues: { ':status': status, ':now': now },
@@ -136,10 +212,25 @@ class BotRecordRepository {
   }
 
   static async deleteAppointment(botId, date, sk) {
+    const pk = this.apptPk(botId, date);
+    const existing = await this.getAppointment(botId, date, sk);
+    const lockSks = Array.isArray(existing?.lockSks) ? existing.lockSks : [];
+
+    if (lockSks.length > 0) {
+      const transactItems = [
+        { Delete: { TableName: TABLES.BOT_RECORDS, Key: { pk, sk } } },
+        ...lockSks.map((lockSk) => ({
+          Delete: { TableName: TABLES.BOT_RECORDS, Key: { pk, sk: lockSk } }
+        }))
+      ];
+      await dynamoDB.send(new TransactWriteCommand({ TransactItems: transactItems }));
+      return true;
+    }
+
     await dynamoDB.send(
       new DeleteCommand({
         TableName: TABLES.BOT_RECORDS,
-        Key: { pk: this.apptPk(botId, date), sk }
+        Key: { pk, sk }
       })
     );
     return true;
