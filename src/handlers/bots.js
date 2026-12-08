@@ -4,8 +4,16 @@ const BotKnowledgeRepository = require('../repositories/BotKnowledgeRepository')
 const BotTrainingService = require('../services/BotTrainingService');
 const { successResponse, errorResponse } = require('../utils/response');
 
+const canAccessBot = (tenant, bot) => {
+  if (!tenant || tenant.isAdmin) return true;
+  if (!bot) return false;
+  if (Array.isArray(tenant.clientIds) && tenant.clientIds.includes(bot.clientId)) return true;
+  if (tenant.userId && bot.ownerUserId && bot.ownerUserId === tenant.userId) return true;
+  return false;
+};
+
 /**
- * Obtener todos los bots (opcionalmente filtrados por clientId y aislados por empresa)
+ * Obtener todos los bots (estrictamente aislados por workspace/empresa para usuarios no admin)
  */
 exports.getAllBots = async (req, res, next) => {
   try {
@@ -13,15 +21,16 @@ exports.getAllBots = async (req, res, next) => {
     const tenant = req.tenant;
     let bots = [];
 
-    // Si el usuario no es admin y pertenece a una o más empresas, restringir a sus empresas
-    if (tenant && !tenant.isAdmin && tenant.isEnterprise) {
-      const allowedClientIds = tenant.clientIds;
-      
-      // Si solicitó un clientId específico, verificar que pertenezca a sus empresas autorizadas
+    // Si el usuario no es admin, restringir SIEMPRE a sus workspaces/empresas autorizadas
+    if (tenant && !tenant.isAdmin) {
+      const allowedClientIds = Array.isArray(tenant.clientIds) ? tenant.clientIds : [];
+      if (allowedClientIds.length === 0) {
+        return res.json({ success: true, data: [], total: 0 });
+      }
+
       if (clientId && allowedClientIds.includes(clientId)) {
         bots = await BotRepository.getByClientId(clientId);
       } else {
-        // Consultar bots de cada una de sus empresas autorizadas
         const botsPromises = allowedClientIds.map(cId => BotRepository.getByClientId(cId));
         const botsArrays = await Promise.all(botsPromises);
         bots = botsArrays.flat();
@@ -54,6 +63,13 @@ exports.getBot = async (req, res, next) => {
       return res.status(404).json({
         success: false,
         message: `Bot ${botId} no encontrado`
+      });
+    }
+
+    if (!canAccessBot(req.tenant, bot)) {
+      return res.status(403).json({
+        success: false,
+        message: 'No tienes permisos para acceder a este bot'
       });
     }
 
@@ -162,13 +178,36 @@ exports.deleteKnowledgeItem = async (req, res, next) => {
 };
 
 /**
- * Crear un nuevo bot
+ * Crear un nuevo bot (con asignación automática de workspace y validación de cuota por plan)
  */
 exports.createBot = async (req, res, next) => {
   try {
-    const { botId, name, clientId, systemPrompt, avatarUrl, channels, targetUrls } = req.body;
+    const { botId, name, clientId: requestedClientId, systemPrompt, avatarUrl, channels, targetUrls } = req.body;
+    const tenant = req.tenant;
 
-    if (!botId || !name || !clientId) {
+    // Para usuarios no admin, asignar automáticamente su workspace (personal o empresarial autorizado)
+    let resolvedClientId = requestedClientId;
+    if (tenant && !tenant.isAdmin) {
+      const allowed = Array.isArray(tenant.clientIds) ? tenant.clientIds : [];
+      resolvedClientId =
+        requestedClientId && allowed.includes(requestedClientId)
+          ? requestedClientId
+          : tenant.defaultClientId;
+
+      // Validar cuota de bots según el plan del usuario
+      const maxBots = tenant.planLimits?.maxBots ?? 3;
+      const botsArrays = await Promise.all(allowed.map((cId) => BotRepository.getByClientId(cId)));
+      const currentBotCount = botsArrays.flat().length;
+      if (currentBotCount >= maxBots) {
+        return res.status(403).json({
+          success: false,
+          code: 'PLAN_LIMIT_REACHED',
+          message: `Alcanzaste el límite de tu plan (${maxBots} agentes). Mejora tu plan para crear más agentes.`
+        });
+      }
+    }
+
+    if (!botId || !name || !resolvedClientId) {
       return res.status(400).json({
         success: false,
         message: 'botId, name y clientId son campos requeridos'
@@ -186,7 +225,9 @@ exports.createBot = async (req, res, next) => {
     const newBot = await BotRepository.create({
       botId,
       name,
-      clientId,
+      clientId: resolvedClientId,
+      ownerUserId: tenant?.userId || req.user?.userId || null,
+      ownerEmail: tenant?.email || req.user?.email || null,
       systemPrompt: systemPrompt || '',
       avatarUrl: avatarUrl || '/images/scrapy.png',
       targetUrls: targetUrls || [],
@@ -222,11 +263,32 @@ exports.createBot = async (req, res, next) => {
 exports.updateBot = async (req, res, next) => {
   try {
     const { botId } = req.params;
+    const existing = await BotRepository.getById(botId);
+    if (!existing) {
+      return res.status(404).json({ success: false, message: `Bot ${botId} no encontrado` });
+    }
+
+    if (!canAccessBot(req.tenant, existing)) {
+      return res.status(403).json({
+        success: false,
+        message: 'No tienes permisos para modificar este bot'
+      });
+    }
+
     const payload = { ...req.body };
+
+    // Impedir que un usuario no admin mueva el bot a un tenant que no le pertenece
+    if (req.tenant && !req.tenant.isAdmin) {
+      if (payload.clientId && !req.tenant.clientIds.includes(payload.clientId)) {
+        payload.clientId = existing.clientId;
+      }
+      if (!payload.clientId) {
+        payload.clientId = existing.clientId;
+      }
+    }
 
     // Preservar accessToken/verifyToken existentes si el formulario no envió uno nuevo
     if (payload.channels?.whatsapp) {
-      const existing = await BotRepository.getById(botId);
       const prevWa = existing?.channels?.whatsapp || {};
       const nextWa = { ...payload.channels.whatsapp };
 
@@ -282,6 +344,17 @@ exports.updateBot = async (req, res, next) => {
 exports.deleteBot = async (req, res, next) => {
   try {
     const { botId } = req.params;
+    const existing = await BotRepository.getById(botId);
+    if (!existing) {
+      return res.status(404).json({ success: false, message: `Bot ${botId} no encontrado` });
+    }
+    if (!canAccessBot(req.tenant, existing)) {
+      return res.status(403).json({
+        success: false,
+        message: 'No tienes permisos para eliminar este bot'
+      });
+    }
+
     await BotKnowledgeRepository.deleteByBotId(botId);
     await BotRepository.delete(botId);
 

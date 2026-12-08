@@ -136,13 +136,13 @@ app.put('/api/domains/:domainId/provider', verifyToken, requireRole(['admin']), 
 app.post('/api/domains/validate', verifyToken, requireRole(['admin']), domainsHandler.validateConfig);
 app.put('/api/domains/:domainId/toggle', verifyToken, requireRole(['admin']), domainsHandler.toggleEnabled);
 
-// 🔗 Pipelines endpoints (admin y usuarios empresariales)
+// 🔗 Pipelines endpoints (admin, empresas y usuarios self-service con aislamiento por workspace)
 app.get('/api/pipelines', verifyAuth, resolveTenant, pipelinesHandler.getAllPipelines);
 app.get('/api/pipelines/:pipelineId', verifyAuth, resolveTenant, pipelinesHandler.getPipeline);
-app.post('/api/pipelines', verifyToken, requireRole(['admin']), pipelinesHandler.createPipeline);
-app.put('/api/pipelines/:pipelineId', verifyToken, requireRole(['admin']), pipelinesHandler.updatePipeline);
-app.delete('/api/pipelines/:pipelineId', verifyToken, requireRole(['admin']), pipelinesHandler.deletePipeline);
-app.post('/api/pipelines/:pipelineId/run', verifyAuth, pipelinesHandler.runPipeline);
+app.post('/api/pipelines', verifyAuth, resolveTenant, pipelinesHandler.createPipeline);
+app.put('/api/pipelines/:pipelineId', verifyAuth, resolveTenant, pipelinesHandler.updatePipeline);
+app.delete('/api/pipelines/:pipelineId', verifyAuth, resolveTenant, pipelinesHandler.deletePipeline);
+app.post('/api/pipelines/:pipelineId/run', verifyAuth, resolveTenant, pipelinesHandler.runPipeline);
 
 // 🧠 AI Enrichment endpoints
 app.post('/api/ai/enrich-product', verifyAuth, aiEnrichHandler.enrichProduct);
@@ -186,14 +186,14 @@ app.post('/api/whatsapp/send', verifyAuth, whatsappHandler.sendMessage);
 
 app.get('/api/bots', verifyAuth, resolveTenant, botsHandler.getAllBots);
 app.get('/api/bots/:botId', verifyAuth, resolveTenant, botsHandler.getBot);
-app.get('/api/bots/:botId/knowledge', verifyAuth, botsHandler.getBotKnowledge);
-app.post('/api/bots/:botId/knowledge', verifyAuth, botsHandler.createKnowledgeItem);
-app.put('/api/bots/knowledge/:knowledgeId', verifyAuth, botsHandler.updateKnowledgeItem);
-app.delete('/api/bots/knowledge/:knowledgeId', verifyAuth, botsHandler.deleteKnowledgeItem);
-app.post('/api/bots', verifyAuth, botsHandler.createBot);
-app.put('/api/bots/:botId', verifyAuth, botsHandler.updateBot);
-app.delete('/api/bots/:botId', verifyAuth, botsHandler.deleteBot);
-app.post('/api/bots/:botId/train', verifyAuth, botsHandler.trainBot);
+app.get('/api/bots/:botId/knowledge', verifyAuth, resolveTenant, botsHandler.getBotKnowledge);
+app.post('/api/bots/:botId/knowledge', verifyAuth, resolveTenant, botsHandler.createKnowledgeItem);
+app.put('/api/bots/knowledge/:knowledgeId', verifyAuth, resolveTenant, botsHandler.updateKnowledgeItem);
+app.delete('/api/bots/knowledge/:knowledgeId', verifyAuth, resolveTenant, botsHandler.deleteKnowledgeItem);
+app.post('/api/bots', verifyAuth, resolveTenant, botsHandler.createBot);
+app.put('/api/bots/:botId', verifyAuth, resolveTenant, botsHandler.updateBot);
+app.delete('/api/bots/:botId', verifyAuth, resolveTenant, botsHandler.deleteBot);
+app.post('/api/bots/:botId/train', verifyAuth, resolveTenant, botsHandler.trainBot);
 
 // 🧩 Módulos Operativos Multi-Tenant (Single-Table ScraperLab-BotRecords: Citas, Productos, Pedidos)
 app.get('/api/bots/:botId/operations/config', verifyAuth, resolveTenant, botOperationsHandler.getOperationsConfig);
