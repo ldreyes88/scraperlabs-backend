@@ -4,15 +4,41 @@
  * para todos los bots multi-tenant sin crear múltiples tablas.
  */
 require('dotenv').config();
-const { DynamoDBClient, CreateTableCommand, DescribeTableCommand } = require('@aws-sdk/client-dynamodb');
+const {
+  DynamoDBClient,
+  CreateTableCommand,
+  DescribeTableCommand,
+  UpdateTimeToLiveCommand,
+  DescribeTimeToLiveCommand
+} = require('@aws-sdk/client-dynamodb');
 
 const TABLE_NAME = process.env.BOT_RECORDS_TABLE_NAME || 'ScraperLab-BotRecords';
 const client = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
+
+async function ensureTtlEnabled() {
+  const ttlDesc = await client.send(new DescribeTimeToLiveCommand({ TableName: TABLE_NAME }));
+  const status = ttlDesc.TimeToLiveDescription?.TimeToLiveStatus;
+  if (status === 'ENABLED' || status === 'ENABLING') {
+    console.log(`✅ TTL ya está ${status} en "${TABLE_NAME}" (atributo: ${ttlDesc.TimeToLiveDescription?.AttributeName}).`);
+    return;
+  }
+  await client.send(
+    new UpdateTimeToLiveCommand({
+      TableName: TABLE_NAME,
+      TimeToLiveSpecification: {
+        Enabled: true,
+        AttributeName: 'ttl'
+      }
+    })
+  );
+  console.log(`✅ TTL habilitado en "${TABLE_NAME}" sobre el atributo "ttl".`);
+}
 
 async function ensureBotRecordsTable() {
   try {
     const existing = await client.send(new DescribeTableCommand({ TableName: TABLE_NAME }));
     console.log(`✅ La tabla "${TABLE_NAME}" ya existe (Estado: ${existing.Table?.TableStatus}).`);
+    await ensureTtlEnabled();
     return;
   } catch (err) {
     if (err.name !== 'ResourceNotFoundException') {

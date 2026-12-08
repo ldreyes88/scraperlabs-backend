@@ -6,7 +6,8 @@ const {
   QueryCommand,
   UpdateCommand,
   DeleteCommand,
-  TransactWriteCommand
+  TransactWriteCommand,
+  BatchWriteCommand
 } = require('@aws-sdk/lib-dynamodb');
 const { v4: uuidv4 } = require('uuid');
 const { nowColombiaISO } = require('../utils/time');
@@ -127,6 +128,10 @@ class BotRecordRepository {
       updatedAt: now
     };
 
+    // TTL automático (+60 días desde la fecha de la cita) SOLO para registros técnicos SLOT_LOCK
+    const apptEpochSec = Math.floor(new Date(`${appt.date}T23:59:59-05:00`).getTime() / 1000);
+    const lockTtl = Number.isFinite(apptEpochSec) ? apptEpochSec + 60 * 24 * 60 * 60 : undefined;
+
     const transactItems = [
       {
         Put: {
@@ -151,6 +156,7 @@ class BotRecordRepository {
             time: slotTime,
             staffId: normalizeStaffId(appt.staffId),
             status: item.status,
+            ...(lockTtl ? { ttl: lockTtl } : {}),
             createdAt: now,
             updatedAt: now
           },
@@ -259,18 +265,28 @@ class BotRecordRepository {
   // =====================================================
   // PRODUCTS (CATALOG & INVENTORY)
   // =====================================================
-  static async listProducts(botId, { onlyActive = false } = {}) {
-    const result = await dynamoDB.send(
-      new QueryCommand({
-        TableName: TABLES.BOT_RECORDS,
-        KeyConditionExpression: 'pk = :pk',
-        ExpressionAttributeValues: {
-          ':pk': this.prodPk(botId)
-        }
-      })
-    );
+  static async listProducts(botId, { onlyActive = false, maxPages = 10 } = {}) {
+    let items = [];
+    let lastEvaluatedKey = undefined;
+    let pages = 0;
 
-    let items = result.Items || [];
+    do {
+      const result = await dynamoDB.send(
+        new QueryCommand({
+          TableName: TABLES.BOT_RECORDS,
+          KeyConditionExpression: 'pk = :pk',
+          ExpressionAttributeValues: {
+            ':pk': this.prodPk(botId)
+          },
+          ...(lastEvaluatedKey ? { ExclusiveStartKey: lastEvaluatedKey } : {})
+        })
+      );
+
+      items = items.concat(result.Items || []);
+      lastEvaluatedKey = result.LastEvaluatedKey;
+      pages++;
+    } while (lastEvaluatedKey && pages < maxPages);
+
     if (onlyActive) {
       items = items.filter((p) => p.active !== false);
     }
@@ -321,6 +337,63 @@ class BotRecordRepository {
     );
 
     return item;
+  }
+
+  /**
+   * Carga masiva optimizada en lotes de 25 con BatchWriteCommand (para importaciones CSV/Excel).
+   */
+  static async bulkUpsertProducts(botId, products = []) {
+    const now = nowColombiaISO();
+    const bySku = new Map();
+
+    for (const productData of products) {
+      if (!productData?.name || !String(productData.name).trim()) continue;
+      const sku = normalizeSku(productData.sku || `PRD-${uuidv4().slice(0, 6)}`);
+      bySku.set(sku, {
+        pk: this.prodPk(botId),
+        sk: this.prodSk(sku),
+        recordType: 'PROD',
+        botId,
+        sku,
+        name: String(productData.name).trim(),
+        category: String(productData.category || 'General').trim(),
+        description: String(productData.description || '').trim(),
+        price: Number(productData.price) || 0,
+        stock: Math.max(0, Number(productData.stock ?? 0)),
+        unit: String(productData.unit || 'unidad').trim(),
+        imageUrl: productData.imageUrl || '',
+        active: productData.active !== false,
+        gsi1pk: `BOT#${botId}#CAT#${String(productData.category || 'general').toLowerCase()}`,
+        gsi1sk: `PROD#${sku}`,
+        createdAt: productData.createdAt || now,
+        updatedAt: now
+      });
+    }
+
+    const items = Array.from(bySku.values());
+    const CHUNK_SIZE = 25;
+
+    for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+      const chunk = items.slice(i, i + CHUNK_SIZE);
+      let requestItems = {
+        [TABLES.BOT_RECORDS]: chunk.map((Item) => ({ PutRequest: { Item } }))
+      };
+
+      let retries = 0;
+      while (requestItems && Object.keys(requestItems).length > 0 && retries < 4) {
+        const res = await dynamoDB.send(new BatchWriteCommand({ RequestItems: requestItems }));
+        const unprocessed = res.UnprocessedItems;
+        if (unprocessed && unprocessed[TABLES.BOT_RECORDS]?.length > 0) {
+          requestItems = unprocessed;
+          retries++;
+          await new Promise((r) => setTimeout(r, 150 * retries));
+        } else {
+          break;
+        }
+      }
+    }
+
+    return items;
   }
 
   static async deleteProduct(botId, sku) {
@@ -436,6 +509,63 @@ class BotRecordRepository {
     );
 
     return item;
+  }
+
+  /**
+   * Carga masiva optimizada en lotes de 25 con BatchWriteCommand (para importaciones CSV/Excel).
+   */
+  static async bulkUpsertProducts(botId, products = []) {
+    const now = nowColombiaISO();
+    const bySku = new Map();
+
+    for (const productData of products) {
+      if (!productData?.name || !String(productData.name).trim()) continue;
+      const sku = normalizeSku(productData.sku || `PRD-${uuidv4().slice(0, 6)}`);
+      bySku.set(sku, {
+        pk: this.prodPk(botId),
+        sk: this.prodSk(sku),
+        recordType: 'PROD',
+        botId,
+        sku,
+        name: String(productData.name).trim(),
+        category: String(productData.category || 'General').trim(),
+        description: String(productData.description || '').trim(),
+        price: Number(productData.price) || 0,
+        stock: Math.max(0, Number(productData.stock ?? 0)),
+        unit: String(productData.unit || 'unidad').trim(),
+        imageUrl: productData.imageUrl || '',
+        active: productData.active !== false,
+        gsi1pk: `BOT#${botId}#CAT#${String(productData.category || 'general').toLowerCase()}`,
+        gsi1sk: `PROD#${sku}`,
+        createdAt: productData.createdAt || now,
+        updatedAt: now
+      });
+    }
+
+    const items = Array.from(bySku.values());
+    const CHUNK_SIZE = 25;
+
+    for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+      const chunk = items.slice(i, i + CHUNK_SIZE);
+      let requestItems = {
+        [TABLES.BOT_RECORDS]: chunk.map((Item) => ({ PutRequest: { Item } }))
+      };
+
+      let retries = 0;
+      while (requestItems && Object.keys(requestItems).length > 0 && retries < 4) {
+        const res = await dynamoDB.send(new BatchWriteCommand({ RequestItems: requestItems }));
+        const unprocessed = res.UnprocessedItems;
+        if (unprocessed && unprocessed[TABLES.BOT_RECORDS]?.length > 0) {
+          requestItems = unprocessed;
+          retries++;
+          await new Promise((r) => setTimeout(r, 150 * retries));
+        } else {
+          break;
+        }
+      }
+    }
+
+    return items;
   }
 
   static async getOrder(botId, sk) {

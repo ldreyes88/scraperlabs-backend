@@ -244,12 +244,7 @@ exports.upsertProducts = async (req, res, next) => {
     await ensureBotAccess(req, botId);
 
     if (Array.isArray(req.body?.products)) {
-      const saved = [];
-      for (const item of req.body.products) {
-        if (!item?.name) continue;
-        const created = await BotRecordRepository.upsertProduct(botId, item);
-        saved.push(created);
-      }
+      const saved = await BotRecordRepository.bulkUpsertProducts(botId, req.body.products);
       return res.status(201).json({
         success: true,
         message: `${saved.length} producto(s) guardados exitosamente`,
