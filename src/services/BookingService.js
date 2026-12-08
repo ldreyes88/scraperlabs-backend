@@ -1,6 +1,7 @@
 // src/services/BookingService.js
 const BotRecordRepository = require('../repositories/BotRecordRepository');
 const { nowColombiaISO } = require('../utils/time');
+const { getColombiaHoliday } = require('../utils/colombiaHolidays');
 
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_ALIASES = {
@@ -64,6 +65,9 @@ class BookingService {
     return {
       timezone: cfg.timezone || 'America/Bogota',
       slotIntervalMin: Math.max(10, Number(cfg.slotIntervalMin) || 30),
+      holidayMode: cfg.holidayMode || 'normal', // 'normal' | 'closed' | 'special'
+      holidayHours: cfg.holidayHours || '09:00-15:00',
+      closedDates: Array.isArray(cfg.closedDates) ? cfg.closedDates.filter((d) => d && d.date) : [],
       services: Array.isArray(cfg.services) ? cfg.services.filter((s) => s && s.active !== false) : [],
       staff: Array.isArray(cfg.staff) ? cfg.staff.filter((s) => s && s.active !== false) : []
     };
@@ -106,6 +110,42 @@ class BookingService {
     const durationMin = Number(service?.durationMin) || config.slotIntervalMin;
     const interval = config.slotIntervalMin;
 
+    // 1. Verificar fechas cerradas manuales del negocio (ej. Navidad, Año Nuevo, mantenimiento)
+    const closedEntry = config.closedDates.find((c) => c.date === date);
+    if (closedEntry) {
+      return {
+        date,
+        dayKey,
+        service: service || null,
+        isClosed: true,
+        closedReason: closedEntry.reason || 'Día cerrado por el negocio',
+        staffAvailability: [],
+        totalAvailableSlots: 0
+      };
+    }
+
+    // 2. Verificar festivos nacionales de Colombia (Ley Emiliani)
+    const colombiaHoliday = getColombiaHoliday(date);
+    if (colombiaHoliday && config.holidayMode === 'closed') {
+      return {
+        date,
+        dayKey,
+        service: service || null,
+        isClosed: true,
+        holidayName: colombiaHoliday.name,
+        closedReason: `Festivo en Colombia (${colombiaHoliday.name})`,
+        staffAvailability: [],
+        totalAvailableSlots: 0
+      };
+    }
+
+    const useHolidaySpecialHours = Boolean(
+      colombiaHoliday &&
+      config.holidayMode === 'special' &&
+      config.holidayHours &&
+      String(config.holidayHours).includes('-')
+    );
+
     let targetStaff = config.staff;
     if (staffId) {
       const matched = this.findStaff(bot, staffId);
@@ -117,6 +157,7 @@ class BookingService {
         date,
         dayKey,
         service: service || null,
+        isClosed: false,
         staffAvailability: [],
         totalAvailableSlots: 0
       };
@@ -130,7 +171,9 @@ class BookingService {
 
     const staffAvailability = targetStaff.map((member) => {
       const memberIdNorm = normalizeText(member.id || member.name);
-      const ranges = getStaffRangesForDay(member, dayKey);
+      const ranges = useHolidaySpecialHours
+        ? [String(config.holidayHours).trim()]
+        : getStaffRangesForDay(member, dayKey);
 
       const busyIntervals = activeRecords
         .filter((r) => normalizeText(r.staffId) === memberIdNorm)
@@ -173,6 +216,8 @@ class BookingService {
       date,
       dayKey,
       service: service || null,
+      isClosed: false,
+      ...(colombiaHoliday ? { holidayName: colombiaHoliday.name } : {}),
       staffAvailability,
       totalAvailableSlots
     };

@@ -1131,9 +1131,11 @@ Instrucciones obligatorias:
       .map(s => `- ${s.name}: $${Number(s.price || 0).toLocaleString('es-CO')} (${s.durationMin || 30} min)`)
       .join('\n');
 
-    const slotsSummary = availability.staffAvailability
-      .map(s => `- *${s.staffName}*: ${s.slots.length > 0 ? s.slots.slice(0, 10).join(', ') : 'Sin horarios libres ese día'}`)
-      .join('\n');
+    const slotsSummary = availability.isClosed
+      ? `NEGOCIO CERRADO EL ${targetDate} — Motivo: ${availability.closedReason}. Informa amablemente que ese día estamos cerrados por ese motivo e invita al cliente a elegir otra fecha.`
+      : availability.staffAvailability
+          .map(s => `- *${s.staffName}*: ${s.slots.length > 0 ? s.slots.slice(0, 10).join(', ') : 'Sin horarios libres ese día'}`)
+          .join('\n');
 
     const prompt = `Eres el asistente oficial de agendamiento de "${bot.name}".
 Fecha actual (Colombia): ${today}.
