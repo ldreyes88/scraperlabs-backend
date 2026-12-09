@@ -116,6 +116,97 @@ class WhatsAppService {
   }
 
   /**
+   * Envía un mensaje interactivo nativo de WhatsApp Cloud API:
+   * - <= 3 opciones: botones rápidos (type: "button")
+   * - 4 a 10 opciones: menú desplegable con radio buttons (type: "list")
+   * Si falla el envío interactivo, hace fallback automático a texto plano.
+   */
+  static async sendInteractiveMessage({ to, text, interactiveOptions, contextMessageId = null, bot = null }) {
+    const items = Array.isArray(interactiveOptions?.items) ? interactiveOptions.items.filter(Boolean) : [];
+    if (items.length === 0) {
+      return this.sendTextMessage({ to, text, contextMessageId, bot });
+    }
+
+    const formattedText = this.formatForWhatsApp(text).slice(0, 1020);
+    const isUserId = typeof to === 'string' && to.includes('.');
+    const cleanTo = isUserId ? to.trim() : String(to).replace(/\D/g, '');
+    const credentials = this.getWhatsAppCredentials(bot);
+
+    if (!credentials.phoneNumberId || !credentials.accessToken) {
+      return {
+        success: false,
+        error: 'Credenciales de WhatsApp Cloud API no configuradas'
+      };
+    }
+
+    const useList = interactiveOptions.type === 'list' || items.length > 3;
+    const interactivePayload = useList
+      ? {
+          type: 'list',
+          body: { text: formattedText },
+          action: {
+            button: String(interactiveOptions.buttonLabel || 'Ver opciones').slice(0, 20),
+            sections: [
+              {
+                title: String(interactiveOptions.sectionTitle || 'Opciones disponibles').slice(0, 24),
+                rows: items.slice(0, 10).map((item, idx) => ({
+                  id: String(item.id || `opt_${idx}`).slice(0, 200),
+                  title: String(item.title || item.label || '').slice(0, 24),
+                  ...(item.description ? { description: String(item.description).slice(0, 72) } : {})
+                }))
+              }
+            ]
+          }
+        }
+      : {
+          type: 'button',
+          body: { text: formattedText },
+          action: {
+            buttons: items.slice(0, 3).map((item, idx) => ({
+              type: 'reply',
+              reply: {
+                id: String(item.id || `btn_${idx}`).slice(0, 256),
+                title: String(item.title || item.label || '').slice(0, 20)
+              }
+            }))
+          }
+        };
+
+    const url = `https://graph.facebook.com/${credentials.apiVersion}/${credentials.phoneNumberId}/messages`;
+    const payload = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: cleanTo,
+      type: 'interactive',
+      interactive: interactivePayload,
+      ...(contextMessageId ? { context: { message_id: contextMessageId } } : {})
+    };
+
+    try {
+      console.log(`[WhatsAppService] Enviando mensaje interactivo (${interactivePayload.type}) a ${cleanTo}`);
+      const response = await axios.post(url, payload, {
+        headers: {
+          'Authorization': `Bearer ${credentials.accessToken}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 20000
+      });
+
+      return {
+        success: true,
+        messageId: response.data?.messages?.[0]?.id,
+        data: response.data
+      };
+    } catch (error) {
+      console.warn(
+        `[WhatsAppService] Falló mensaje interactivo a ${cleanTo}, aplicando fallback a texto:`,
+        JSON.stringify(error.response?.data || error.message)
+      );
+      return this.sendTextMessage({ to, text, contextMessageId, bot });
+    }
+  }
+
+  /**
    * Envía una alerta inmediata por WhatsApp al asesor/administrador configurado
    * cuando un bot (ej. Scrapy) captura los datos de un lead o el usuario solicita atención humana.
    */
@@ -324,14 +415,23 @@ class WhatsAppService {
     }
 
     const replyText = orchestratorResult?.reply || 'Lo siento, en este momento no pude procesar tu solicitud.';
+    const interactiveOptions = orchestratorResult?.interactiveOptions || null;
 
-    // 3. Enviar la respuesta de vuelta por WhatsApp
-    const sendResult = await this.sendTextMessage({
-      to: fromNumber,
-      text: replyText,
-      contextMessageId: messageObj.id,
-      bot: targetBot
-    });
+    // 3. Enviar la respuesta de vuelta por WhatsApp (interactiva con botones/lista si aplica)
+    const sendResult = interactiveOptions?.items?.length > 0
+      ? await this.sendInteractiveMessage({
+          to: fromNumber,
+          text: replyText,
+          interactiveOptions,
+          contextMessageId: messageObj.id,
+          bot: targetBot
+        })
+      : await this.sendTextMessage({
+          to: fromNumber,
+          text: replyText,
+          contextMessageId: messageObj.id,
+          bot: targetBot
+        });
 
     return {
       success: true,

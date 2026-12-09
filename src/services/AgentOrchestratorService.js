@@ -157,6 +157,7 @@ class AgentOrchestratorService {
     let reply = '';
     let action = null;
     let actionData = null;
+    let interactiveOptions = null;
 
     // 4. Ejecución del Agente Especializado
     const isOferty = bot.botId === 'oferty' || bot.clientId === 'oferty';
@@ -253,6 +254,7 @@ class AgentOrchestratorService {
       reply = bookingRes.reply;
       action = bookingRes.action;
       actionData = bookingRes.actionData;
+      interactiveOptions = bookingRes.interactiveOptions || null;
 
     } else if (triageResult.intent === 'CATALOG' || triageResult.intent === 'ORDER') {
       // MÓDULO MODULAR DE PRODUCTOS, STOCK Y PEDIDOS
@@ -270,6 +272,7 @@ class AgentOrchestratorService {
       reply = catalogRes.reply;
       action = catalogRes.action;
       actionData = catalogRes.actionData;
+      interactiveOptions = catalogRes.interactiveOptions || null;
 
     } else if (triageResult.intent === 'APPOINTMENT') {
       // AGENTE APARTADOS, RETIRO EN ALMACÉN Y ENVÍOS A DOMICILIO
@@ -449,6 +452,7 @@ No se encontraron coincidencias exactas en inventario para los términos actuale
       intent: triageResult.intent,
       action,
       actionData,
+      interactiveOptions,
       quickSuggestions: (triageResult.intent === 'GIFT_ADVICE' || mode === 'gift_advisor') ? this.getSuggestionsForIntent('GIFT_ADVICE', bot.botId) : this.getSuggestionsForIntent(triageResult.intent, bot.botId)
     };
   }
@@ -1162,6 +1166,86 @@ Instrucciones obligatorias:
 3. Si ya eligió servicio, especialista, fecha y hora que SÍ está en la lista de disponibles, muéstrale el resumen (servicio, barbero, fecha y hora) y pídele que responda *"Sí"* para dejar la cita confirmada de inmediato.
 4. Usa *asterisco simple* para negritas en WhatsApp, nunca **doble**. Sé amable, claro y conciso.`;
 
+    // Construir opciones interactivas (botones o lista con radio buttons para WhatsApp y Widget/Simulador)
+    const addDaysToDate = (dateStr, days) => {
+      const [y, m, d] = dateStr.split('-').map((n) => parseInt(n, 10));
+      const dt = new Date(Date.UTC(y, m - 1, d + days, 12, 0, 0));
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    };
+
+    let interactiveOptions = null;
+    const staffAvailEntry = matchedStaff
+      ? availability.staffAvailability.find((s) => s.staffId === matchedStaff.id)
+      : availability.staffAvailability.find((s) => s.slots.length > 0);
+    const hasOpenSlots = availability.totalAvailableSlots > 0 && !availability.isClosed;
+
+    if (draftDate && draftTime && effectiveStaff && matchedService && staffAvailEntry?.slots?.includes(draftTime)) {
+      // Todo listo: botones de confirmación
+      interactiveOptions = {
+        type: 'buttons',
+        buttonLabel: 'Confirmar cita',
+        items: [
+          { id: 'confirm_yes', title: 'Sí, confirmar', value: 'Sí, confirmar la cita' },
+          { id: 'change_time', title: 'Cambiar hora', value: 'Prefiero otra hora' }
+        ]
+      };
+    } else if (!hasOpenSlots) {
+      // Sin horarios hoy o día cerrado -> botones con fechas próximas (+ otro barbero si hay más)
+      const tomorrow = addDaysToDate(targetDate, 1);
+      const dayAfter = addDaysToDate(targetDate, 2);
+      const items = [
+        { id: `date_${tomorrow}`, title: `Mañana (${tomorrow.slice(5)})`, value: `Ver horarios para el ${tomorrow}` },
+        { id: `date_${dayAfter}`, title: `Día ${dayAfter.slice(5)}`, value: `Ver horarios para el ${dayAfter}` }
+      ];
+      if (matchedStaff && config.staff.length > 1) {
+        const other = config.staff.find((s) => s.id !== matchedStaff.id);
+        if (other) {
+          items.push({ id: `staff_${other.id}`, title: other.name.slice(0, 20), value: `Ver horarios con ${other.name}` });
+        }
+      }
+      interactiveOptions = { type: 'buttons', buttonLabel: 'Elegir fecha', items };
+    } else if (!draftServiceName && config.services.length > 1) {
+      // Elegir servicio
+      interactiveOptions = {
+        type: config.services.length <= 3 ? 'buttons' : 'list',
+        buttonLabel: 'Elegir servicio',
+        sectionTitle: 'Servicios',
+        items: config.services.slice(0, 10).map((s) => ({
+          id: `srv_${s.id}`,
+          title: s.name.slice(0, 24),
+          description: `$${Number(s.price || 0).toLocaleString('es-CO')} · ${s.durationMin || 30} min`,
+          value: `Quiero ${s.name}`
+        }))
+      };
+    } else if (!effectiveStaff && config.staff.length > 1) {
+      // Elegir barbero/especialista
+      const staffWithSlots = availability.staffAvailability.filter((s) => s.slots.length > 0);
+      interactiveOptions = {
+        type: staffWithSlots.length <= 3 ? 'buttons' : 'list',
+        buttonLabel: 'Elegir especialista',
+        sectionTitle: 'Especialistas',
+        items: staffWithSlots.slice(0, 10).map((s) => ({
+          id: `staff_${s.staffId}`,
+          title: s.staffName.slice(0, 24),
+          description: `${s.slots.length} horarios libres`,
+          value: `Con ${s.staffName}`
+        }))
+      };
+    } else if (staffAvailEntry && staffAvailEntry.slots.length > 0) {
+      // Elegir horario libre (lista con radio buttons!)
+      interactiveOptions = {
+        type: 'list',
+        buttonLabel: 'Elegir horario',
+        sectionTitle: `Libres ${targetDate.slice(5)}`,
+        items: staffAvailEntry.slots.slice(0, 10).map((slot) => ({
+          id: `slot_${targetDate}_${slot}`,
+          title: slot,
+          description: `${staffAvailEntry.staffName} · ${matchedService?.name || 'Cita'}`,
+          value: `A las ${slot} el ${targetDate} con ${staffAvailEntry.staffName}`
+        }))
+      };
+    }
+
     try {
       const reply = await AIService.generateContent(prompt, 'gemini-flash-lite-latest', {
         temperature: 0.35,
@@ -1170,13 +1254,15 @@ Instrucciones obligatorias:
       return {
         reply: reply.trim(),
         action: 'BOOKING_AVAILABILITY',
-        actionData: { date: targetDate, availability, pendingBooking: updatedDraft }
+        actionData: { date: targetDate, availability, pendingBooking: updatedDraft },
+        interactiveOptions
       };
     } catch (err) {
       return {
         reply: `Con gusto te ayudo a agendar en *${bot.name}*. ¿Qué servicio deseas, con qué especialista y para qué fecha y hora?`,
         action: 'BOOKING_AVAILABILITY',
-        actionData: { date: targetDate }
+        actionData: { date: targetDate },
+        interactiveOptions
       };
     }
   }
@@ -1277,6 +1363,21 @@ Instrucciones obligatorias:
 3. Si el cliente quiere comprar, confirma el producto, cantidad, modalidad de entrega (domicilio o retiro), dirección (si es domicilio) y medio de pago antes de cerrar el pedido.
 4. Usa *asterisco simple* para negritas en WhatsApp, nunca **doble**. Sé claro, cordial y directo.`;
 
+    const inStockProducts = products.filter((p) => (Number(p.stock) || 0) > 0);
+    const interactiveOptions = inStockProducts.length > 0
+      ? {
+          type: inStockProducts.length <= 3 ? 'buttons' : 'list',
+          buttonLabel: 'Elegir producto',
+          sectionTitle: 'Productos disponibles',
+          items: inStockProducts.slice(0, 10).map((p) => ({
+            id: `prod_${p.sku}`,
+            title: String(p.name || p.sku).slice(0, 24),
+            description: `$${Number(p.price || 0).toLocaleString('es-CO')} · Stock: ${p.stock}`,
+            value: `Quiero pedir 1 unidad de ${p.name} (SKU ${p.sku})`
+          }))
+        }
+      : null;
+
     try {
       const reply = await AIService.generateContent(prompt, 'gemini-flash-lite-latest', {
         temperature: 0.35,
@@ -1285,13 +1386,15 @@ Instrucciones obligatorias:
       return {
         reply: reply.trim(),
         action: 'CATALOG_RESPONSE',
-        actionData: { productsCount: products.length }
+        actionData: { productsCount: products.length },
+        interactiveOptions
       };
     } catch (err) {
       return {
         reply: `Con gusto te ayudo con los productos de *${bot.name}*. ¿Qué producto y cantidad estás buscando?`,
         action: 'CATALOG_RESPONSE',
-        actionData: { productsCount: 0 }
+        actionData: { productsCount: 0 },
+        interactiveOptions
       };
     }
   }
