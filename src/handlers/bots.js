@@ -325,6 +325,9 @@ exports.updateBot = async (req, res, next) => {
       if (payload.commerceConfig === undefined && existing?.commerceConfig !== undefined) {
         payload.commerceConfig = existing.commerceConfig;
       }
+      if (payload.followUpConfig === undefined && existing?.followUpConfig !== undefined) {
+        payload.followUpConfig = existing.followUpConfig;
+      }
     }
 
     const updated = await BotRepository.update(botId, payload);

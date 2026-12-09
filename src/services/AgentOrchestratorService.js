@@ -6,6 +6,7 @@ const BotTrainingService = require('./BotTrainingService');
 const AIService = require('./AIService');
 const BookingService = require('./BookingService');
 const CatalogService = require('./CatalogService');
+const FollowUpService = require('./FollowUpService');
 const { nowColombiaISO } = require('../utils/time');
 
 class AgentOrchestratorService {
@@ -490,6 +491,35 @@ No se encontraron coincidencias exactas en inventario para los términos actuale
       BotRepository.incrementMetric(botId, 'totalMessages').catch(() => {});
     } catch (saveErr) {
       console.warn('[Orchestrator] Advertencia: No se pudo registrar respuesta en DynamoDB:', saveErr.message);
+    }
+
+    // 6. Seguimiento automático (carrito/cita abandonada en X horas y recompra en Y días)
+    if (channel === 'whatsapp' && (bot.followUpConfig?.abandonedEnabled || bot.followUpConfig?.reengagementEnabled)) {
+      try {
+        const customerPhone = session?.leadData?.phone || userContact?.phone || '';
+        const customerName = session?.leadData?.name || userContact?.name || '';
+        const contextSummary =
+          actionData?.appointment?.serviceName ||
+          actionData?.order?.items?.map(i => i.name).join(', ') ||
+          triageResult?.entities?.serviceName ||
+          triageResult?.entities?.productName ||
+          triageResult?.entities?.partType ||
+          triageResult?.entities?.query ||
+          message.slice(0, 80);
+
+        await FollowUpService.trackConversationProgress({
+          bot,
+          sessionId: currentSessionId,
+          channel,
+          customerPhone,
+          customerName,
+          intent: triageResult.intent,
+          action,
+          contextSummary
+        });
+      } catch (fuErr) {
+        console.warn('[Orchestrator] Advertencia registrando follow-up automático:', fuErr.message);
+      }
     }
 
     return {

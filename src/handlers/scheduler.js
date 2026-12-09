@@ -1,5 +1,6 @@
 const PipelineRepository = require('../repositories/PipelineRepository');
 const PipelineService = require('../services/PipelineService');
+const FollowUpService = require('../services/FollowUpService');
 const cronParser = require('cron-parser');
 const { COLOMBIA } = require('../utils/time');
 
@@ -65,9 +66,18 @@ module.exports.handler = async (event) => {
       }
     }
 
+    // Procesar seguimientos automáticos vencidos de WhatsApp (12h proceso inconcluso / 30d recompra)
+    let followUpSummary = null;
+    try {
+      followUpSummary = await FollowUpService.processDueFollowUps(50);
+      console.log('[SchedulerHandler] Seguimientos WhatsApp procesados:', JSON.stringify(followUpSummary));
+    } catch (fuErr) {
+      console.error('[SchedulerHandler] Error procesando seguimientos WhatsApp:', fuErr.message);
+    }
+
     return {
       statusCode: 200,
-      body: JSON.stringify({ message: 'Schedules processed successfully' })
+      body: JSON.stringify({ message: 'Schedules processed successfully', followUpSummary })
     };
   } catch (error) {
     console.error('[SchedulerHandler] Error crítico:', error);

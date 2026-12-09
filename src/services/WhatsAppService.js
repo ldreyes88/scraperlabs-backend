@@ -207,6 +207,77 @@ class WhatsAppService {
   }
 
   /**
+   * Envía una plantilla aprobada de Meta (type: "template") para mensajes proactivos
+   * fuera de la ventana de 24 horas (ej. recordatorio de recompra / servicio a 30 días).
+   */
+  static async sendTemplateMessage({ to, templateName, languageCode = 'es_CO', bodyParams = [], bot = null }) {
+    if (!to || !templateName) {
+      throw new Error('Parámetros "to" y "templateName" son obligatorios para enviar plantilla');
+    }
+
+    const cleanTo = String(to).replace(/\D/g, '');
+    const credentials = this.getWhatsAppCredentials(bot);
+    if (!credentials.phoneNumberId || !credentials.accessToken) {
+      return {
+        success: false,
+        error: 'Credenciales de WhatsApp Cloud API no configuradas'
+      };
+    }
+
+    const components =
+      Array.isArray(bodyParams) && bodyParams.length > 0
+        ? [
+            {
+              type: 'body',
+              parameters: bodyParams.map((val) => ({
+                type: 'text',
+                text: String(val ?? '').slice(0, 120)
+              }))
+            }
+          ]
+        : [];
+
+    const url = `https://graph.facebook.com/${credentials.apiVersion}/${credentials.phoneNumberId}/messages`;
+    const payload = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: cleanTo,
+      type: 'template',
+      template: {
+        name: String(templateName).trim(),
+        language: { code: languageCode || 'es_CO' },
+        ...(components.length > 0 ? { components } : {})
+      }
+    };
+
+    try {
+      console.log(`[WhatsAppService] Enviando plantilla "${templateName}" a ${cleanTo}`);
+      const response = await axios.post(url, payload, {
+        headers: {
+          'Authorization': `Bearer ${credentials.accessToken}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 20000
+      });
+
+      return {
+        success: true,
+        messageId: response.data?.messages?.[0]?.id,
+        data: response.data
+      };
+    } catch (error) {
+      const status = error.response?.status;
+      const errorData = error.response?.data || error.message;
+      console.error(`[WhatsAppService] Error enviando plantilla "${templateName}" a ${cleanTo} (${status}):`, JSON.stringify(errorData));
+      return {
+        success: false,
+        status,
+        error: errorData
+      };
+    }
+  }
+
+  /**
    * Envía una alerta inmediata por WhatsApp al asesor/administrador configurado
    * cuando un bot (ej. Scrapy) captura los datos de un lead o el usuario solicita atención humana.
    */

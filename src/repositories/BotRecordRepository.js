@@ -592,6 +592,124 @@ class BotRecordRepository {
     );
     return result.Attributes;
   }
+
+  // =====================================================
+  // AUTOMATED FOLLOW-UPS (ABANDONED 12H & RE-ENGAGEMENT 30D)
+  // =====================================================
+  static followUpPk(botId) {
+    return `BOT#${botId}#FOLLOWUP`;
+  }
+
+  static followUpSk(followUpType, customerPhone) {
+    const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
+    return `${String(followUpType || 'ABANDONED').toUpperCase()}#${cleanPhone}`;
+  }
+
+  /**
+   * Programa o actualiza un seguimiento automático (sobrescribe el pendiente del mismo tipo/teléfono sin duplicados).
+   */
+  static async upsertFollowUp(botId, payload) {
+    const cleanPhone = String(payload.customerPhone || '').replace(/\D/g, '');
+    if (!cleanPhone || !payload.dueAt) return null;
+
+    const now = nowColombiaISO();
+    const type = String(payload.followUpType || 'ABANDONED').toUpperCase();
+    const pk = this.followUpPk(botId);
+    const sk = this.followUpSk(type, cleanPhone);
+    const dueEpochSec = Math.floor(new Date(payload.dueAt).getTime() / 1000);
+    // TTL automático 30 días después del vencimiento para mantener la tabla liviana
+    const ttl = Number.isFinite(dueEpochSec) ? dueEpochSec + 30 * 24 * 60 * 60 : undefined;
+
+    const item = {
+      pk,
+      sk,
+      recordType: 'FOLLOWUP',
+      followUpType: type, // 'ABANDONED' | 'REENGAGEMENT'
+      botId,
+      sessionId: payload.sessionId || null,
+      customerPhone: cleanPhone,
+      customerName: payload.customerName || '',
+      lastUserMessageAt: payload.lastUserMessageAt || new Date().toISOString(),
+      dueAt: payload.dueAt, // UTC ISO string para comparación lexicográfica exacta en gsi1sk
+      contextSummary: payload.contextSummary || '',
+      lastAction: payload.lastAction || null,
+      status: 'pending',
+      gsi1pk: 'FOLLOWUP#PENDING',
+      gsi1sk: `${payload.dueAt}#${botId}#${cleanPhone}`,
+      ...(ttl ? { ttl } : {}),
+      createdAt: now,
+      updatedAt: now
+    };
+
+    await dynamoDB.send(
+      new PutCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Item: item
+      })
+    );
+
+    return item;
+  }
+
+  /**
+   * Cancela un seguimiento pendiente (ej. cuando el cliente ya confirmó su cita o pedido).
+   */
+  static async cancelFollowUp(botId, followUpType, customerPhone) {
+    const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
+    if (!cleanPhone) return false;
+
+    await dynamoDB.send(
+      new DeleteCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Key: {
+          pk: this.followUpPk(botId),
+          sk: this.followUpSk(followUpType, cleanPhone)
+        }
+      })
+    );
+    return true;
+  }
+
+  /**
+   * Consulta O(1) sobre gsi1-index todos los seguimientos vencidos listos para enviar.
+   */
+  static async listDueFollowUps(nowUtcIso = new Date().toISOString(), limit = 50) {
+    const result = await dynamoDB.send(
+      new QueryCommand({
+        TableName: TABLES.BOT_RECORDS,
+        IndexName: 'gsi1-index',
+        KeyConditionExpression: 'gsi1pk = :gpk AND gsi1sk <= :nowIso',
+        ExpressionAttributeValues: {
+          ':gpk': 'FOLLOWUP#PENDING',
+          ':nowIso': nowUtcIso
+        },
+        Limit: limit
+      })
+    );
+    return result.Items || [];
+  }
+
+  /**
+   * Marca un seguimiento como enviado/omitido y lo retira del índice FOLLOWUP#PENDING.
+   */
+  static async markFollowUpDone(botId, sk, status = 'sent', meta = {}) {
+    const now = nowColombiaISO();
+    const result = await dynamoDB.send(
+      new UpdateCommand({
+        TableName: TABLES.BOT_RECORDS,
+        Key: { pk: this.followUpPk(botId), sk },
+        UpdateExpression: 'SET #status = :status, processedAt = :now, resultNote = :note, updatedAt = :now REMOVE gsi1pk, gsi1sk',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: {
+          ':status': status,
+          ':now': now,
+          ':note': meta.note || ''
+        },
+        ReturnValues: 'ALL_NEW'
+      })
+    );
+    return result.Attributes;
+  }
 }
 
 module.exports = BotRecordRepository;

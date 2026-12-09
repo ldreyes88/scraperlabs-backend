@@ -50,6 +50,15 @@ exports.getOperationsConfig = async (req, res, next) => {
           nequiNumber: '',
           deliveryFee: 0,
           pickupAddress: ''
+        },
+        followUpConfig: bot.followUpConfig || {
+          abandonedEnabled: false,
+          abandonedHours: 12,
+          abandonedMessage: '',
+          reengagementEnabled: false,
+          reengagementDays: 30,
+          reengagementTemplateName: '',
+          reengagementLanguage: 'es_CO'
         }
       }
     });
@@ -69,12 +78,13 @@ exports.updateOperationsConfig = async (req, res, next) => {
     const { botId } = req.params;
     await ensureBotAccess(req, botId);
 
-    const { template, capabilities, bookingConfig, commerceConfig } = req.body || {};
+    const { template, capabilities, bookingConfig, commerceConfig, followUpConfig } = req.body || {};
     const updatePayload = {};
     if (template !== undefined) updatePayload.template = template;
     if (Array.isArray(capabilities)) updatePayload.capabilities = capabilities;
     if (bookingConfig !== undefined) updatePayload.bookingConfig = bookingConfig;
     if (commerceConfig !== undefined) updatePayload.commerceConfig = commerceConfig;
+    if (followUpConfig !== undefined) updatePayload.followUpConfig = followUpConfig;
 
     const updated = await BotRepository.update(botId, updatePayload);
 
@@ -86,7 +96,8 @@ exports.updateOperationsConfig = async (req, res, next) => {
         template: updated.template,
         capabilities: updated.capabilities || [],
         bookingConfig: updated.bookingConfig,
-        commerceConfig: updated.commerceConfig
+        commerceConfig: updated.commerceConfig,
+        followUpConfig: updated.followUpConfig
       }
     });
   } catch (error) {
