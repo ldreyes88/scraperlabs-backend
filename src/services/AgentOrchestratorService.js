@@ -160,7 +160,8 @@ class AgentOrchestratorService {
     let interactiveOptions = null;
 
     // 4. Ejecución del Agente Especializado
-    const isOferty = bot.botId === 'oferty' || bot.clientId === 'oferty';
+    const botCaps = Array.isArray(bot.capabilities) ? bot.capabilities : [];
+    const isOferty = botCaps.includes('live_price_compare') || botCaps.includes('gift_advisor') || bot.botId === 'oferty' || bot.clientId === 'oferty';
     if (triageResult.intent === 'RESTRICTED') {
       // GUARDRAIL ESTRICTO: Bloqueo de consultas capciosas, engañosas o fuera de dominio / revelación de arquitectura
       if (bot.restrictedReply && bot.restrictedReply.trim().length > 0) {
@@ -234,11 +235,49 @@ class AgentOrchestratorService {
         message,
         history: conversationHistory,
         bot,
-        entities: triageResult.entities || {}
+        entities: triageResult.entities || {},
+        channel
       });
       reply = giftRes.reply;
       action = 'GIFT_RECOMMENDATIONS';
       actionData = giftRes.actionData;
+      interactiveOptions = giftRes.interactiveOptions || null;
+    } else if (isOferty && triageResult.intent === 'PRODUCT') {
+      // Búsqueda en vivo de productos reales (Éxito + Alkosto) con tarjetas y enlaces accionables
+      const productQuery = triageResult.entities?.product || triageResult.entities?.category || message;
+      let liveProducts = [];
+      try {
+        liveProducts = await this.searchGiftProducts(productQuery, null);
+      } catch (pErr) {
+        console.warn('[Orchestrator] Error buscando productos en vivo para Oferty:', pErr.message);
+      }
+
+      let knowledgeContext = '';
+      try {
+        const standardContext = await BotTrainingService.getKnowledgeContext(bot.botId, message);
+        if (standardContext) knowledgeContext = standardContext;
+      } catch {}
+
+      if (liveProducts.length > 0) {
+        knowledgeContext += `\n\n=== OFERTAS EN TIEMPO REAL ENCONTRADAS ===\n${liveProducts.map(p => `- ${p.name} | Tienda: ${p.marketplace} | Precio: $${p.price.toLocaleString('es-CO')}${p.originalPrice ? ` (Antes: $${p.originalPrice.toLocaleString('es-CO')})` : ''} | URL: ${p.url}`).join('\n')}`;
+      }
+
+      reply = await this.generateKnowledgeResponse(message, conversationHistory, bot, knowledgeContext, channel);
+
+      if (channel === 'whatsapp' && liveProducts.length > 0 && !reply.includes('http')) {
+        reply = `${reply}\n\n${this.formatProductLinksForWhatsApp(liveProducts)}`;
+      }
+
+      action = 'PRODUCT_RECOMMENDATIONS';
+      actionData = { products: liveProducts, query: productQuery };
+      interactiveOptions = {
+        type: 'buttons',
+        buttonLabel: 'Seguir explorando',
+        items: [
+          { id: 'oferty_gift', title: 'Buscar un regalo', value: 'Ayúdame a buscar un regalo' },
+          { id: 'oferty_other', title: 'Otro producto', value: 'Quiero comparar otro producto' }
+        ]
+      };
     } else if (triageResult.intent === 'BOOKING') {
       // MÓDULO MODULAR DE CITAS Y AGENDA (Barberías, Spas, Consultorios, Talleres)
       const bookingRes = await this.handleModularBooking({
@@ -469,7 +508,8 @@ No se encontraron coincidencias exactas en inventario para los términos actuale
    * Router Agent: Clasifica la intención y extrae entidades del mensaje
    */
   static async routeIntent(message, history = [], bot, mode = null, session = null) {
-    const isOferty = bot.botId === 'oferty' || bot.clientId === 'oferty';
+    const botCaps = Array.isArray(bot.capabilities) ? bot.capabilities : [];
+    const isOferty = botCaps.includes('live_price_compare') || botCaps.includes('gift_advisor') || bot.botId === 'oferty' || bot.clientId === 'oferty';
     const hideArchitecture = bot.hideArchitecture !== false;
     const restrictOffTopic = bot.restrictOffTopic !== false;
     const cleanMsg = (message || '').toLowerCase().trim();
@@ -1440,9 +1480,30 @@ Instrucciones obligatorias:
   }
 
   /**
+   * Formatea enlaces de productos reales de forma llamativa y accionable para WhatsApp
+   */
+  static formatProductLinksForWhatsApp(products = []) {
+    if (!Array.isArray(products) || products.length === 0) return '';
+    const blocks = products.slice(0, 4).map((p, idx) => {
+      const priceFmt = `$${(Number(p.price) || 0).toLocaleString('es-CO')}`;
+      const discountPct =
+        p.originalPrice && p.originalPrice > p.price
+          ? Math.round(((p.originalPrice - p.price) / p.originalPrice) * 100)
+          : 0;
+      const discountTag = discountPct >= 5 ? ` 🔥 *-${discountPct}%*` : '';
+      const origTag =
+        p.originalPrice && p.originalPrice > p.price
+          ? ` _(antes $${Number(p.originalPrice).toLocaleString('es-CO')})_`
+          : '';
+      return `${idx + 1}. 🛍️ *${p.name}*\n   💰 *${priceFmt}*${origTag}${discountTag} · _${p.marketplace}_\n   👉 Ver oferta: ${p.url}`;
+    });
+    return `✨ *Ofertas disponibles ahora:*\n\n${blocks.join('\n\n')}`;
+  }
+
+  /**
    * Gift Advisor Agent: Asesor experto en regalos y compras navideñas
    */
-  static async handleGiftAdvisor({ message, history = [], bot, entities = {} }) {
+  static async handleGiftAdvisor({ message, history = [], bot, entities = {}, channel = 'web' }) {
     const prompt = `Eres el Asesor Experto en Regalos de Oferty Colombia ("Santa IA" / Asistente de Regalos Navideños y Amigo Secreto).
 Tu misión es recomendar los mejores regalos o detalles para cualquier ocasión (amigo secreto, cumpleaños, detalles para parejas, familia, compañeros de trabajo).
 
@@ -1484,20 +1545,55 @@ Responde ÚNICAMENTE en JSON con este formato:
         giftProducts = settled.flat().filter(Boolean).slice(0, 4);
       }
 
+      let replyText = aiResult?.replyText || '¡Hola! Cuéntame: ¿Para quién es el regalo y qué presupuesto tienes en mente?';
+      if (channel === 'whatsapp' && giftProducts.length > 0) {
+        replyText = `${replyText}\n\n${this.formatProductLinksForWhatsApp(giftProducts)}`;
+      }
+
+      const interactiveOptions =
+        giftProducts.length === 0
+          ? {
+              type: 'buttons',
+              buttonLabel: 'Presupuesto',
+              items: [
+                { id: 'budget_50k', title: 'Hasta $50.000', value: 'Busco un regalo hasta $50.000 COP' },
+                { id: 'budget_100k', title: 'Hasta $100.000', value: 'Busco un regalo hasta $100.000 COP' },
+                { id: 'budget_200k', title: 'Más de $100.000', value: 'Busco un regalo entre $100.000 y $300.000 COP' }
+              ]
+            }
+          : {
+              type: 'buttons',
+              buttonLabel: 'Explorar más',
+              items: [
+                { id: 'gift_more', title: 'Ver otras ideas', value: 'Muéstrame otras ideas diferentes de regalo' },
+                { id: 'gift_budget', title: 'Cambiar presupuesto', value: 'Quiero cambiar el presupuesto del regalo' }
+              ]
+            };
+
       return {
-        reply: aiResult?.replyText || '¡Hola! Cuéntame: ¿Para quién es el regalo y qué presupuesto tienes en mente?',
+        reply: replyText,
         actionData: {
           recipient: aiResult?.recipient || null,
           budgetCOP: aiResult?.budgetCOP || null,
           interests: aiResult?.interests || null,
           giftProducts
-        }
+        },
+        interactiveOptions
       };
     } catch (err) {
       console.warn('[Orchestrator] Error en handleGiftAdvisor:', err.message);
       return {
         reply: '¡Con gusto te ayudo a encontrar el regalo ideal! Cuéntame: ¿Para quién es el regalo (ej: mamá, novio, amigo secreto), qué le gusta y cuál es tu presupuesto aproximado?',
-        actionData: { giftProducts: [] }
+        actionData: { giftProducts: [] },
+        interactiveOptions: {
+          type: 'buttons',
+          buttonLabel: 'Presupuesto',
+          items: [
+            { id: 'budget_50k', title: 'Hasta $50.000', value: 'Busco un regalo hasta $50.000 COP' },
+            { id: 'budget_100k', title: 'Hasta $100.000', value: 'Busco un regalo hasta $100.000 COP' },
+            { id: 'budget_200k', title: 'Más de $100.000', value: 'Busco un regalo entre $100.000 y $300.000 COP' }
+          ]
+        }
       };
     }
   }

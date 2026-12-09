@@ -416,6 +416,7 @@ class WhatsAppService {
 
     const replyText = orchestratorResult?.reply || 'Lo siento, en este momento no pude procesar tu solicitud.';
     const interactiveOptions = orchestratorResult?.interactiveOptions || null;
+    const hasProductUrls = /https?:\/\//i.test(replyText);
 
     // 3. Enviar la respuesta de vuelta por WhatsApp (interactiva con botones/lista si aplica)
     const sendResult = interactiveOptions?.items?.length > 0
@@ -430,7 +431,8 @@ class WhatsAppService {
           to: fromNumber,
           text: replyText,
           contextMessageId: messageObj.id,
-          bot: targetBot
+          bot: targetBot,
+          previewUrl: hasProductUrls
         });
 
     return {
