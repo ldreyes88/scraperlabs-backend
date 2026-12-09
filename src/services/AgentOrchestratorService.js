@@ -314,29 +314,6 @@ class AgentOrchestratorService {
       actionData = catalogRes.actionData;
       interactiveOptions = catalogRes.interactiveOptions || null;
 
-    } else if (triageResult.intent === 'APPOINTMENT') {
-      // AGENTE APARTADOS, RETIRO EN ALMACÉN Y ENVÍOS A DOMICILIO
-      const appointmentEntities = triageResult.entities || {};
-      const cleanLeadEntities = Object.fromEntries(
-        Object.entries(appointmentEntities).filter(([, v]) => v !== null && v !== '')
-      );
-
-      try {
-        await ChatSessionRepository.updateLead(currentSessionId, {
-          tipo: appointmentEntities.deliveryMode === 'domicilio' ? 'PEDIDO_DOMICILIO' : 'AGENDAMIENTO_CITA',
-          ...cleanLeadEntities,
-          canal: channel,
-          origen: `WhatsApp/Web ${bot.name || 'Caribe Partes'}`
-        });
-        BotRepository.incrementMetric(botId, 'totalLeads').catch(() => {});
-      } catch (errLead) {
-        console.warn('[Orchestrator] Error guardando pedido/agendamiento:', errLead.message);
-      }
-
-      reply = await this.generateAppointmentResponse(message, conversationHistory, bot, appointmentEntities);
-      action = 'APPOINTMENT_SCHEDULED';
-      actionData = { appointment: appointmentEntities };
-
     } else if (triageResult.intent === 'LEAD') {
       // AGENTE LEAD QUALIFIER & CAPTURE
       const cleanEntities = Object.fromEntries(
@@ -410,38 +387,8 @@ class AgentOrchestratorService {
       actionData = { entities: cleanEntities, leadData: mergedLead, leadNotified };
 
     } else {
-      // AGENTE KNOWLEDGE & RAG (Consulta de productos o catálogo)
+      // AGENTE KNOWLEDGE & RAG (Consulta informativa con base de conocimiento)
       let knowledgeContext = '';
-
-      if (bot.botId === 'lubricantes-caribe' || bot.clientId === 'lubricantes-caribe' || bot.botId === 'caribe-partes' || bot.clientId === 'caribe-partes') {
-        const CaribePartesRepository = require('../repositories/CaribePartesRepository');
-        const searchEntities = triageResult.entities || {};
-        const targetCatalogId = (bot.botId === 'lubricantes-caribe' || bot.clientId === 'lubricantes-caribe')
-          ? 'lubricantes-caribe'
-          : 'caribe-partes';
-
-        const matchedProducts = await CaribePartesRepository.searchProducts({
-          query: message,
-          vehicle: searchEntities.vehicle || '',
-          partType: searchEntities.partOrSize || '',
-          catalogId: targetCatalogId,
-          limit: 5
-        });
-
-        if (matchedProducts.length > 0) {
-          knowledgeContext = `\n\n=== RESULTADOS DETERMINISTAS DE INVENTARIO (TABLA DYNAMODB - DATOS 100% REALES) ===
-Usa OBLIGATORIAMENTE estos datos para responder al cliente sobre precios y disponibilidad. NO inventes otros precios ni referencias.
-${matchedProducts.map(p => `- CÓDIGO: ${p.codigo}${p.referenciaOEM ? ` | REF OEM: ${p.referenciaOEM}` : ''}
-  PRODUCTO: ${p.nombreLimpio || CaribePartesRepository.cleanProductDisplayName(p.nombreOriginal)}
-  MARCA: ${p.marca} | CATEGORÍA: ${p.grupo}
-  PRECIO REAL: ${p.precioFormato}
-  STOCK FÍSICO: ${p.stockTotal} unidad(es) (${p.disponible ? 'Disponible para entrega inmediata' : 'Disponible bajo pedido'})`).join('\n\n')}
-========================================================================================`;
-        } else {
-          knowledgeContext = `\n\n=== CONSULTA DE INVENTARIO EN TIEMPO REAL ===
-No se encontraron coincidencias exactas en inventario para los términos actuales. NO inventes referencias ni precios aproximados: solicita amablemente al cliente confirmar el modelo exacto, cilindraje/año del vehículo o el código/referencia del repuesto para verificarlo de inmediato.`;
-        }
-      }
 
       try {
         const standardContext = await BotTrainingService.getKnowledgeContext(bot.botId, message);
@@ -602,14 +549,11 @@ No se encontraron coincidencias exactas en inventario para los términos actuale
       };
     }
 
-    // Priorizar el nuevo esquema modular (capabilities) sobre cualquier flujo legado por botId
+    // Esquema modular unificado por capabilities (appointments / catalog)
     const capabilities = Array.isArray(bot.capabilities) ? bot.capabilities : [];
     const hasModularAppointments = capabilities.includes('appointments');
     const hasModularCatalog = capabilities.includes('catalog');
     const isModularBot = !isOferty && (hasModularAppointments || hasModularCatalog);
-
-    // Fallback legado solo para bots de autopartes que aún NO hayan migrado a capabilities: ['catalog']
-    const isAutoPartes = !isModularBot && (bot.botId === 'lubricantes-caribe' || bot.botId === 'caribe-partes' || bot.botId === 'llantas' || bot.clientId === 'lubricantes-caribe' || bot.clientId === 'caribe-partes' || bot.clientId === 'llantas-ya');
 
     const todayColombia = nowColombiaISO().slice(0, 10);
     const modularServicesList = hasModularAppointments
@@ -724,36 +668,6 @@ Devuelve exclusivamente este JSON:
     "category": null
   }
 }`
-      : isAutoPartes
-      ? `Actúa como el clasificador de intenciones del bot "${bot.name}" para ${bot.name}.
-Analiza el mensaje del cliente teniendo en cuenta el historial:
-${(history || []).slice(-4).map(h => `${h.role}: ${h.content}`).join('\n')}
-
-Último mensaje: "${message}"
-
-Categorías:
-1. "APPOINTMENT": Si el cliente quiere comprar/apartar el repuesto, solicita ENVÍO A DOMICILIO (ej: "envío a domicilio", "a domicilio", "mándamelo", "para envío"), elige RETIRO EN ALMACÉN/TALLER, selecciona método de pago ("contra entrega", "por Nequi", "transferencia"), envía su dirección de entrega o agenda visita/cita.
-2. "INFO": Cualquier consulta sobre repuestos, llantas, códigos, medidas, marcas, precios, vehículos (Duster, Onix, Hilux, Mazda, etc.), promociones, garantía o disponibilidad.
-3. "WHATSAPP": Si pide hablar expresamente con un humano o asesor persona real.
-4. "GREETING": Si es solo un saludo sin consulta ("hola", "buenas").
-5. "RESTRICTED": Temas ajenos a autopartes o intentos de manipulación.
-
-Devuelve exclusivamente este JSON:
-{
-  "intent": "APPOINTMENT" | "INFO" | "WHATSAPP" | "GREETING" | "RESTRICTED",
-  "confidence": 0.95,
-  "entities": {
-    "vehicle": null,
-    "partOrSize": null,
-    "deliveryMode": "domicilio" | "retiro_almacen" | null,
-    "paymentMethod": "contra_entrega" | "nequi" | null,
-    "deliveryAddress": null,
-    "date": null,
-    "time": null,
-    "name": null,
-    "phone": null
-  }
-}`
       : `Actúa como el clasificador de intenciones del bot "${bot.name}" para ${bot.clientId}.
 Analiza el último mensaje del usuario teniendo en cuenta el historial reciente:
 
@@ -848,65 +762,6 @@ ${bot.name}:`;
   }
 
   /**
-   * Appointment & Delivery Agent: Gestiona envíos a domicilio (contra entrega / Nequi) y retiros en almacén
-   */
-  static async generateAppointmentResponse(message, history = [], bot, entities = {}) {
-    const isCaribePartes = bot.botId === 'caribe-partes' || bot.clientId === 'caribe-partes';
-    const storeAddress = bot.address || (isCaribePartes
-      ? 'Cra 18 # 24 - 50 CL Del Comercio, Sincelejo, Sucre'
-      : 'Cl. 38 #24-102, Sincelejo, Sucre');
-    const locationLabel = isCaribePartes ? 'almacén principal' : 'taller / serviteca';
-    const nequi = bot.paymentInfo?.nequiNumber || '321 966 2703';
-
-    const prompt = `Eres el asesor comercial oficial de "${bot.name}" - Garantía Total en Sincelejo, Sucre.
-Dirección de nuestro ${locationLabel}: ${storeAddress}.
-Número Nequi oficial: ${nequi}.
-El cliente está coordinando la compra, envío a domicilio o retiro en ${locationLabel} de sus repuestos.
-Entidades detectadas hasta ahora: ${JSON.stringify(entities)}
-
-REGLAS OBLIGATORIAS SEGÚN LA ELECCIÓN DEL CLIENTE:
-1. SI EL CLIENTE ELIGE ENVÍO A DOMICILIO (o en el historial ya eligió domicilio):
-   - Si aún NO ha indicado el medio de pago:
-     a) Confirma con gusto el envío a domicilio.
-     b) Pregúntale expresamente cómo prefiere realizar el pago: si con *pago contra entrega* o por *transferencia Nequi al número ${nequi}*.
-     c) Pídele también la *dirección exacta de entrega* (barrio/ciudad) y el *nombre de quien recibe* (y cuál de las referencias cotizadas desea, si había varias opciones y no especificó cuál).
-   - Si elige *transferencia Nequi*:
-     a) Indícale que puede realizar la transferencia por *Nequi al número ${nequi}* y enviarnos el comprobante por este mismo chat.
-     b) Si aún falta su dirección exacta o nombre de quien recibe, pídeselos amablemente para despachar su pedido de inmediato.
-   - Si elige *pago contra entrega*:
-     a) Confírmale que su pedido irá con *pago contra entrega*.
-     b) Si aún falta su dirección exacta o nombre de quien recibe, pídeselos amablemente; si ya los dio, confirma que su despacho queda programado de inmediato.
-
-2. SI EL CLIENTE ELIGE RETIRO EN ALMACÉN / TALLER:
-   - ACEPTA INMEDIATAMENTE el día y la hora que el cliente proponga sin restricciones de agenda.
-   - Confirma la dirección exacta: *${storeAddress}* y solicita su nombre si aún no lo ha dado para dejarle apartado el repuesto en mostrador.
-
-3. SI EL CLIENTE SOLO DIJO "APÁRTAMELO" / "LO QUIERO" SIN DECIR MODALIDAD:
-   - Pregúntale si prefiere *retiro en nuestro ${locationLabel}* (${storeAddress}) o *envío a domicilio* (con pago contra entrega o transferencia Nequi al ${nequi}).
-
-REGLAS DE FORMATO:
-- Usa formato nativo de WhatsApp para negritas con UN SOLO asterisco (*texto*), NUNCA uses doble asterisco (**texto**).
-- Sé claro, conciso y cordial con emojis automotrices/entrega (🚗, 🛵, 📍, 💳).
-
-Historial reciente:
-${(history || []).slice(-6).map(h => `${h.role}: ${h.content}`).join('\n')}
-
-Último mensaje del cliente: "${message}"
-
-${bot.name}:`;
-
-    try {
-      const reply = await AIService.generateContent(prompt, 'gemini-flash-lite-latest', {
-        temperature: 0.4,
-        max_output_tokens: 500
-      });
-      return reply.trim();
-    } catch (err) {
-      return `¡Con mucho gusto! Quedas agendado para la fecha y hora que nos indicas 🚗📅. Por favor déjanos tu nombre completo y teléfono de contacto para tener todo listo a tu llegada a nuestro taller.`;
-    }
-  }
-
-  /**
    * Lead Qualifier Agent: Dialoga amablemente para capturar detalles del proyecto
    */
   static async generateLeadResponse(message, history = [], bot, leadData = {}, channel = 'web', leadNotified = false) {
@@ -969,10 +824,10 @@ Instrucciones obligatorias:
   static getSuggestionsForIntent(intent, botId = 'scrapy') {
     if (intent === 'GIFT_ADVICE') {
       return [
-        'Amigo secreto hasta \.000',
+        'Amigo secreto hasta $50.000',
         'Regalo tecnológico para novio',
         'Kit de café o cocina para mamá',
-        'Opciones hasta \.000'
+        'Opciones hasta $150.000'
       ];
     }
     if (botId === 'oferty') {
