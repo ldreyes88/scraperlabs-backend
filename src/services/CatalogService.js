@@ -12,6 +12,64 @@ const formatCOP = (value = 0) => `$${(Number(value) || 0).toLocaleString('es-CO'
 
 class CatalogService {
   /**
+   * Resuelve el origen de catálogo configurado en `bot.commerceConfig`:
+   * - originDataType: 'bot_records' (default, ScraperLab-BotRecords) | 'external_db' (ej. Caribe Partes 21k SKUs)
+   * - productSource: { adapter: 'caribe_partes', catalogId: 'caribe-partes' | 'lubricantes-caribe' }
+   */
+  static getCatalogSource(bot) {
+    const cfg = bot?.commerceConfig || {};
+    const originDataType = cfg.originDataType || 'bot_records';
+    const productSource = cfg.productSource || {};
+    return {
+      originDataType,
+      adapter: productSource.adapter || null,
+      catalogId: productSource.catalogId || bot?.botId || null
+    };
+  }
+
+  /**
+   * Búsqueda unificada por adaptador (soporta tabla única BotRecords y BDs externas como Caribe Partes).
+   * Siempre devuelve el mismo esquema normalizado: { sku, name, category, brand, price, stock, unit, description, externalSource }
+   */
+  static async searchProductsForBot(bot, query = '', { vehicle = '', partType = '', limit = 6 } = {}) {
+    const source = this.getCatalogSource(bot);
+
+    if (source.originDataType === 'external_db' && source.adapter === 'caribe_partes') {
+      const CaribePartesRepository = require('../repositories/CaribePartesRepository');
+      const matched = await CaribePartesRepository.searchProducts({
+        query,
+        vehicle,
+        partType,
+        catalogId: source.catalogId || bot.botId,
+        limit
+      });
+
+      return matched.map((p) => ({
+        sku: p.codigo,
+        referenciaOEM: p.referenciaOEM || '',
+        name: p.nombreLimpio || CaribePartesRepository.cleanProductDisplayName(p.nombreOriginal),
+        brand: p.marca || '',
+        category: p.grupo || 'Repuestos',
+        price: Number(p.precio) || 0,
+        priceFormatted: p.precioFormato || formatCOP(p.precio),
+        stock: Number(p.stockTotal) || 0,
+        available: Boolean(p.disponible),
+        unit: 'und',
+        description: [p.marca, p.referenciaOEM ? `OEM: ${p.referenciaOEM}` : ''].filter(Boolean).join(' · '),
+        externalSource: true
+      }));
+    }
+
+    const localProducts = await this.searchProducts(bot.botId, query, limit);
+    return localProducts.map((p) => ({
+      ...p,
+      priceFormatted: formatCOP(p.price),
+      available: (Number(p.stock) || 0) > 0,
+      externalSource: false
+    }));
+  }
+
+  /**
    * Búsqueda determinista de productos por botId (sin alucinaciones de precio ni stock).
    */
   static async searchProducts(botId, query = '', limit = 6) {
@@ -49,7 +107,9 @@ class CatalogService {
   }
 
   /**
-   * Crea un pedido descontando stock de forma atómica (hace rollback si algún producto no alcanza).
+   * Crea un pedido descontando stock de forma atómica si usa 'bot_records'.
+   * Si el bot usa 'external_db' (ej. Caribe Partes ERP), valida contra el adaptador externo
+   * y registra el pedido unificado en ScraperLab-BotRecords para gestión en /manage.
    */
   static async createOrderWithStockDeduction(bot, orderPayload) {
     const {
@@ -68,6 +128,8 @@ class CatalogService {
       throw new Error('El pedido debe incluir al menos un producto');
     }
 
+    const source = this.getCatalogSource(bot);
+    const isExternal = source.originDataType === 'external_db';
     const decremented = [];
     const resolvedItems = [];
 
@@ -75,6 +137,27 @@ class CatalogService {
       for (const reqItem of items) {
         const qty = Math.max(1, Number(reqItem.quantity) || 1);
         let product = null;
+
+        if (isExternal) {
+          const matches = await this.searchProductsForBot(
+            bot,
+            reqItem.sku || reqItem.name || '',
+            { limit: 1 }
+          );
+          product = matches[0] || {
+            sku: reqItem.sku || 'EXT-ITEM',
+            name: reqItem.name || reqItem.sku || 'Producto',
+            price: Number(reqItem.unitPrice) || 0
+          };
+          resolvedItems.push({
+            sku: product.sku,
+            name: product.name,
+            quantity: qty,
+            unitPrice: Number(product.price) || 0,
+            lineTotal: (Number(product.price) || 0) * qty
+          });
+          continue;
+        }
 
         if (reqItem.sku) {
           product = await BotRecordRepository.getProduct(bot.botId, reqItem.sku);

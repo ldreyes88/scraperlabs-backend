@@ -421,6 +421,14 @@ No se encontraron coincidencias exactas en inventario para los términos actuale
       ) {
         const firstName = userContact?.name ? ` ${userContact.name.split(' ')[0]}` : '';
         reply = `¡Hola${firstName}! Soy *Scrapy*, el asistente oficial de *ScraperLabs* 🤖\n\nPuedo contarte sobre nuestra infraestructura de web scraping, monitoreo de precios en marketplaces, extracción de SECOP II, agentes de IA o ayudarte a cotizar un proyecto a medida.\n\n¿En qué te puedo colaborar hoy?`;
+        interactiveOptions = {
+          type: 'buttons',
+          buttonLabel: 'Opciones',
+          items: [
+            { id: 'scrapy_services', title: 'Ver servicios', value: '¿Qué servicios ofrecen?' },
+            { id: 'scrapy_quote', title: 'Cotizar proyecto', value: 'Quiero cotizar un proyecto' }
+          ]
+        };
       } else {
         reply = await this.generateKnowledgeResponse(message, conversationHistory, bot, knowledgeContext, channel);
       }
@@ -524,12 +532,14 @@ No se encontraron coincidencias exactas en inventario para los términos actuale
       };
     }
 
-    // Para Caribe Partes, Llantas Ya o e-commerce de autopartes (legado)
-    const isAutoPartes = bot.botId === 'lubricantes-caribe' || bot.botId === 'caribe-partes' || bot.botId === 'llantas' || bot.clientId === 'lubricantes-caribe' || bot.clientId === 'caribe-partes' || bot.clientId === 'llantas-ya';
+    // Priorizar el nuevo esquema modular (capabilities) sobre cualquier flujo legado por botId
     const capabilities = Array.isArray(bot.capabilities) ? bot.capabilities : [];
     const hasModularAppointments = capabilities.includes('appointments');
     const hasModularCatalog = capabilities.includes('catalog');
-    const isModularBot = !isOferty && !isAutoPartes && (hasModularAppointments || hasModularCatalog);
+    const isModularBot = !isOferty && (hasModularAppointments || hasModularCatalog);
+
+    // Fallback legado solo para bots de autopartes que aún NO hayan migrado a capabilities: ['catalog']
+    const isAutoPartes = !isModularBot && (bot.botId === 'lubricantes-caribe' || bot.botId === 'caribe-partes' || bot.botId === 'llantas' || bot.clientId === 'lubricantes-caribe' || bot.clientId === 'caribe-partes' || bot.clientId === 'llantas-ya');
 
     const todayColombia = nowColombiaISO().slice(0, 10);
     const modularServicesList = hasModularAppointments
@@ -605,6 +615,8 @@ Devuelve exclusivamente este JSON:
     "date": null,
     "time": null,
     "query": null,
+    "vehicle": null,
+    "partType": null,
     "sku": null,
     "productName": null,
     "quantity": null,
@@ -1318,13 +1330,18 @@ Instrucciones obligatorias:
       }
     }
 
-    // 2. Búsqueda determinista en el inventario del bot
+    // 2. Búsqueda determinista unificada vía adaptador (BotRecords o BD externa como Caribe Partes)
     const searchTerm = entities.query || entities.productName || entities.sku || message;
+    const source = CatalogService.getCatalogSource(bot);
     let products = [];
     try {
-      products = await CatalogService.searchProducts(bot.botId, searchTerm, 6);
-      if (products.length === 0) {
-        products = await CatalogService.searchProducts(bot.botId, '', 6);
+      products = await CatalogService.searchProductsForBot(bot, searchTerm, {
+        vehicle: entities.vehicle || '',
+        partType: entities.partType || '',
+        limit: 5
+      });
+      if (products.length === 0 && source.originDataType !== 'external_db') {
+        products = await CatalogService.searchProductsForBot(bot, '', { limit: 6 });
       }
     } catch (prodErr) {
       console.warn('[ModularCatalog] Error buscando productos:', prodErr.message);
@@ -1332,13 +1349,15 @@ Instrucciones obligatorias:
 
     const catalogText = products.length > 0
       ? products
-          .map(p => `- SKU: ${p.sku} | *${p.name}* (${p.category}) | Precio: $${Number(p.price || 0).toLocaleString('es-CO')} | Stock disponible: ${p.stock} ${p.unit || 'und'}${p.description ? ` | ${p.description}` : ''}`)
+          .map(p => `- CÓDIGO/SKU: ${p.sku}${p.referenciaOEM ? ` | REF OEM: ${p.referenciaOEM}` : ''} | *${p.name}*${p.brand ? ` (${p.brand})` : ''} | Categoría: ${p.category} | Precio REAL: ${p.priceFormatted || `$${Number(p.price || 0).toLocaleString('es-CO')}`} | Stock disponible: ${p.stock} ${p.unit || 'und'}${p.description ? ` | ${p.description}` : ''}`)
           .join('\n')
+      : source.originDataType === 'external_db'
+      ? 'No se encontraron coincidencias exactas en inventario externo para los términos actuales. NO inventes referencias ni precios: solicita amablemente confirmar el modelo exacto, año/cilindraje o código del producto para verificarlo.'
       : 'No hay productos registrados todavía en el catálogo de este bot.';
 
     const paymentInfo = [
-      commerceCfg.nequiNumber ? `Nequi: ${commerceCfg.nequiNumber}` : null,
-      commerceCfg.pickupAddress ? `Retiro en tienda: ${commerceCfg.pickupAddress}` : null,
+      commerceCfg.nequiNumber ? `Nequi oficial: ${commerceCfg.nequiNumber}` : null,
+      commerceCfg.pickupAddress ? `Retiro en almacén/tienda: ${commerceCfg.pickupAddress}` : null,
       commerceCfg.deliveryFee > 0 ? `Costo domicilio: $${Number(commerceCfg.deliveryFee).toLocaleString('es-CO')}` : null
     ].filter(Boolean).join(' | ');
 
@@ -1346,7 +1365,7 @@ Instrucciones obligatorias:
 Canal: ${channel}.
 ${paymentInfo ? `Condiciones comerciales: ${paymentInfo}` : ''}
 
-=== INVENTARIO REAL EN DYNAMODB (USA EXCLUSIVAMENTE ESTOS PRECIOS Y CANTIDADES) ===
+=== INVENTARIO REAL (DATOS 100% REALES - USA EXCLUSIVAMENTE ESTOS PRECIOS Y CANTIDADES) ===
 ${catalogText}
 
 Entidades detectadas: ${JSON.stringify(entities)}
@@ -1358,25 +1377,46 @@ ${(history || []).slice(-6).map(h => `${h.role}: ${h.content}`).join('\n')}
 Último mensaje del cliente: "${message}"
 
 Instrucciones obligatorias:
-1. Usa EXCLUSIVAMENTE los productos, precios y cantidades de stock mostrados arriba. NUNCA inventes productos, precios ni unidades.
-2. Si un producto tiene stock 0, indica claramente que está agotado actualmente.
-3. Si el cliente quiere comprar, confirma el producto, cantidad, modalidad de entrega (domicilio o retiro), dirección (si es domicilio) y medio de pago antes de cerrar el pedido.
+1. Usa EXCLUSIVAMENTE los productos, precios y cantidades de stock mostrados arriba. NUNCA inventes productos, precios ni referencias.
+2. Si un producto tiene stock 0, indica claramente que está agotado o bajo pedido.
+3. Si el cliente quiere comprar o apartar, guíalo paso a paso: modalidad de entrega (*envío a domicilio* o *retiro en almacén*), medio de pago (*contra entrega* o *transferencia Nequi*${commerceCfg.nequiNumber ? ` al ${commerceCfg.nequiNumber}` : ''}) y dirección exacta si es domicilio.
 4. Usa *asterisco simple* para negritas en WhatsApp, nunca **doble**. Sé claro, cordial y directo.`;
 
-    const inStockProducts = products.filter((p) => (Number(p.stock) || 0) > 0);
-    const interactiveOptions = inStockProducts.length > 0
-      ? {
-          type: inStockProducts.length <= 3 ? 'buttons' : 'list',
-          buttonLabel: 'Elegir producto',
-          sectionTitle: 'Productos disponibles',
-          items: inStockProducts.slice(0, 10).map((p) => ({
-            id: `prod_${p.sku}`,
-            title: String(p.name || p.sku).slice(0, 24),
-            description: `$${Number(p.price || 0).toLocaleString('es-CO')} · Stock: ${p.stock}`,
-            value: `Quiero pedir 1 unidad de ${p.name} (SKU ${p.sku})`
-          }))
-        }
-      : null;
+    // Opciones interactivas contextuales (botones de entrega/pago o lista de productos reales)
+    const inStockProducts = products.filter((p) => (Number(p.stock) || 0) > 0 || p.available);
+    let interactiveOptions = null;
+
+    if (intent === 'ORDER' && !entities.deliveryMode) {
+      interactiveOptions = {
+        type: 'buttons',
+        buttonLabel: 'Modalidad de entrega',
+        items: [
+          { id: 'del_domicilio', title: 'Envío a domicilio', value: 'Prefiero envío a domicilio' },
+          { id: 'del_retiro', title: 'Retiro en almacén', value: 'Prefiero retiro en almacén' }
+        ]
+      };
+    } else if (intent === 'ORDER' && entities.deliveryMode === 'domicilio' && !entities.paymentMethod) {
+      interactiveOptions = {
+        type: 'buttons',
+        buttonLabel: 'Medio de pago',
+        items: [
+          { id: 'pay_contraentrega', title: 'Contra entrega', value: 'Pago contra entrega' },
+          { id: 'pay_nequi', title: 'Transferencia Nequi', value: 'Pago por transferencia Nequi' }
+        ]
+      };
+    } else if (inStockProducts.length > 0) {
+      interactiveOptions = {
+        type: inStockProducts.length <= 3 ? 'buttons' : 'list',
+        buttonLabel: 'Elegir producto',
+        sectionTitle: 'Productos disponibles',
+        items: inStockProducts.slice(0, 10).map((p) => ({
+          id: `prod_${p.sku}`,
+          title: String(p.name || p.sku).slice(0, 24),
+          description: `${p.priceFormatted || `$${Number(p.price || 0).toLocaleString('es-CO')}`}${p.brand ? ` · ${p.brand}` : ''} · Stock: ${p.stock}`,
+          value: `Quiero apartar 1 unidad de ${p.name} (Código ${p.sku})`
+        }))
+      };
+    }
 
     try {
       const reply = await AIService.generateContent(prompt, 'gemini-flash-lite-latest', {
