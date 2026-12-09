@@ -44,7 +44,8 @@ exports.getAllBots = async (req, res, next) => {
     return res.json({
       success: true,
       data: bots,
-      total: bots.length
+      total: bots.length,
+      planLimits: tenant?.planLimits || null
     });
   } catch (error) {
     next(error);

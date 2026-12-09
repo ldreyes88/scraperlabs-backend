@@ -8,7 +8,7 @@ const BotRepository = require('../repositories/BotRepository');
  */
 exports.sendMessage = async (req, res, next) => {
   try {
-    const { botId = 'scrapy', sessionId, message, history = [], channel = 'web', mode } = req.body;
+    const { botId = 'scrapy', sessionId, message, history = [], channel = 'web', mode, userContact = null } = req.body;
 
     if (!message || message.trim() === '') {
       return res.status(400).json({
@@ -23,7 +23,8 @@ exports.sendMessage = async (req, res, next) => {
       message,
       history,
       channel,
-      mode
+      mode,
+      userContact
     });
 
     return res.json({

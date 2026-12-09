@@ -96,7 +96,7 @@ const getUser = async (req, res) => {
  */
 const createUser = async (req, res) => {
   try {
-    const { email, password, role, hasEnterpriseAccess, name, metadata, clientIds } = req.body;
+    const { email, password, role, hasEnterpriseAccess, name, metadata, clientIds, planLimits } = req.body;
 
     // Validaciones
     if (!email || !password) {
@@ -135,7 +135,15 @@ const createUser = async (req, res) => {
       email,
       role: userRole,
       hasEnterpriseAccess: enterpriseEnabled,
-      metadata: mergedMetadata
+      metadata: mergedMetadata,
+      ...(planLimits && typeof planLimits === 'object'
+        ? {
+            planLimits: {
+              maxBots: Math.max(1, Number(planLimits.maxBots) || 3),
+              maxPipelines: Math.max(1, Number(planLimits.maxPipelines) || 3)
+            }
+          }
+        : {})
     });
 
     // Asociar a empresas si fueron seleccionadas
