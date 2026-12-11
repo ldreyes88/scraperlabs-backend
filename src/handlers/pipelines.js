@@ -169,7 +169,12 @@ exports.runPipeline = async (req, res, next) => {
 
     // En AWS Lambda, una promesa sin await se congela al devolver 200;
     // ejecutamos con await para pipelines AI rápidos o cuando se solicita sync=true.
-    const processId = await PipelineService.start(pipelineId, req.body, { isSync });
+    const processId = await PipelineService.start(pipelineId, req.body, {
+      isSync,
+      userId: req.user?.userId || req.tenant?.userId || null,
+      userEmail: req.user?.email || req.tenant?.email || null,
+      clientId: existing.clientId || req.tenant?.defaultClientId || null
+    });
     res.json({
       success: true,
       processId,

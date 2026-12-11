@@ -18,12 +18,21 @@ class PipelineService {
    * @param {Object} options - { isSync: boolean }
    */
   async start(pipelineId, inputData = {}, options = {}) {
-    const { isSync = false, trigger = 'manual' } = options;
+    const {
+      isSync = false,
+      trigger = 'manual',
+      userId = null,
+      userEmail = null,
+      clientId = null
+    } = options;
 
     // Crear el registro de proceso
     const processRecord = await ProcessRepository.create({
       processType: 'pipeline',
       pipelineId: pipelineId,
+      clientId: clientId || null,
+      userId: userId || null,
+      userEmail: userEmail || null,
       status: 'pending',
       input: inputData,
       trigger: trigger,
@@ -33,7 +42,12 @@ class PipelineService {
     const processId = processRecord.processId;
 
     // Ejecución
-    const execution = this.execute(pipelineId, inputData, processId);
+    const execution = this.execute(pipelineId, inputData, processId, {
+      userId,
+      userEmail,
+      clientId,
+      trigger
+    });
 
     if (isSync) {
       await execution;
@@ -51,7 +65,7 @@ class PipelineService {
   /**
    * Ejecutar un pipeline por ID
    */
-  async execute(pipelineId, inputData = {}, processId = null) {
+  async execute(pipelineId, inputData = {}, processId = null, executionContext = {}) {
     const pipeline = await PipelineRepository.getById(pipelineId);
     if (!pipeline) {
       throw new Error(`Pipeline ${pipelineId} no encontrado`);
@@ -66,6 +80,14 @@ class PipelineService {
       nodes: {},
       results: [],
       config: process.env,
+      executionContext: {
+        clientId: pipeline.clientId || executionContext.clientId || 'scraperlabs',
+        userId: executionContext.userId || pipeline.ownerUserId || 'system',
+        userEmail: executionContext.userEmail || pipeline.ownerEmail || '',
+        pipelineId: pipeline.pipelineId,
+        pipelineName: pipeline.name || pipeline.pipelineId,
+        trigger: executionContext.trigger || 'manual'
+      },
       startTime: nowColombiaISO()
     };
 
@@ -274,15 +296,25 @@ class PipelineService {
 
     // Resolver variables en el template
     const prompt = this.resolveTemplate(promptTemplate, state);
+    const execCtx = state.executionContext || {};
+    const telemetry = {
+      clientId: execCtx.clientId || 'scraperlabs',
+      userId: execCtx.userId || 'system',
+      userEmail: execCtx.userEmail || '',
+      resourceType: 'pipeline',
+      resourceId: execCtx.pipelineId || node.id || 'pipeline',
+      resourceName: execCtx.pipelineName || execCtx.pipelineId || 'Pipeline IA',
+      operation: node.id || 'ai_prompt'
+    };
 
     if (isJson) {
-      const result = await AIService.generateJSON(prompt, model, config);
+      const result = await AIService.generateJSON(prompt, model, config, telemetry);
       if (isCatalogNode && result && typeof result === 'object' && result.family) {
         return CatalogRAGService.enforceCatalogStandards(result);
       }
       return result;
     } else {
-      return await AIService.generateContent(prompt, model, config);
+      return await AIService.generateContent(prompt, model, config, telemetry);
     }
   }
 

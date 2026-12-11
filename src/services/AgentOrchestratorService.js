@@ -700,9 +700,19 @@ Devuelve exclusivamente este JSON:
 }`;
 
     try {
-      const result = await AIService.generateJSON(prompt, 'gemini-flash-lite-latest', {
-        temperature: 0.1
-      });
+      const result = await AIService.generateJSON(
+        prompt,
+        'gemini-flash-lite-latest',
+        { temperature: 0.1 },
+        {
+          clientId: bot?.clientId || 'scraperlabs',
+          userId: session?.metadata?.userId || 'system',
+          resourceType: 'agent',
+          resourceId: bot?.botId || 'scrapy',
+          resourceName: bot?.name || bot?.botId || 'Agente',
+          operation: 'triage_router'
+        }
+      );
       return result || { intent: isOferty ? 'PRODUCT' : 'INFO', confidence: 0.5, entities: {} };
     } catch (err) {
       console.warn('[RouterAgent] Error al clasificar intención, fallback seguro:', err.message);
@@ -750,10 +760,21 @@ Visitante: "${message}"
 ${bot.name}:`;
 
     try {
-      const reply = await AIService.generateContent(prompt, 'gemini-flash-lite-latest', {
-        temperature: 0.6,
-        max_output_tokens: 1024
-      });
+      const reply = await AIService.generateContent(
+        prompt,
+        'gemini-flash-lite-latest',
+        {
+          temperature: 0.6,
+          max_output_tokens: 1024
+        },
+        {
+          clientId: bot?.clientId || 'scraperlabs',
+          resourceType: 'bot',
+          resourceId: bot?.botId || 'scrapy',
+          resourceName: bot?.name || bot?.botId || 'Bot',
+          operation: 'knowledge_rag'
+        }
+      );
       return reply.trim();
     } catch (err) {
       console.error('[KnowledgeAgent] Error generando respuesta:', err);
@@ -805,10 +826,21 @@ Instrucciones obligatorias:
 5. Responde en español natural, cercano y profesional, máximo 3 a 4 líneas.${channel === 'whatsapp' ? ' Usa *asterisco simple* para negritas, nunca **doble**.' : ''}`;
 
     try {
-      const reply = await AIService.generateContent(prompt, 'gemini-flash-lite-latest', {
-        temperature: 0.4,
-        max_output_tokens: 400
-      });
+      const reply = await AIService.generateContent(
+        prompt,
+        'gemini-flash-lite-latest',
+        {
+          temperature: 0.4,
+          max_output_tokens: 400
+        },
+        {
+          clientId: bot?.clientId || 'scraperlabs',
+          resourceType: 'agent',
+          resourceId: bot?.botId || 'scrapy',
+          resourceName: bot?.name || bot?.botId || 'Bot',
+          operation: 'lead_qualifier'
+        }
+      );
       return reply.trim();
     } catch (err) {
       if (channel === 'whatsapp') {
@@ -1184,10 +1216,22 @@ Instrucciones obligatorias:
     }
 
     try {
-      const reply = await AIService.generateContent(prompt, 'gemini-flash-lite-latest', {
-        temperature: 0.35,
-        max_output_tokens: 550
-      });
+      const reply = await AIService.generateContent(
+        prompt,
+        'gemini-flash-lite-latest',
+        {
+          temperature: 0.35,
+          max_output_tokens: 550
+        },
+        {
+          clientId: bot?.clientId || 'scraperlabs',
+          userId: session?.metadata?.userId || userContact?.userId || 'system',
+          resourceType: 'bot',
+          resourceId: bot?.botId || 'scrapy',
+          resourceName: bot?.name || bot?.botId || 'Bot',
+          operation: 'modular_booking'
+        }
+      );
       return {
         reply: reply.trim(),
         action: 'BOOKING_AVAILABILITY',
@@ -1344,10 +1388,22 @@ Instrucciones obligatorias:
     }
 
     try {
-      const reply = await AIService.generateContent(prompt, 'gemini-flash-lite-latest', {
-        temperature: 0.35,
-        max_output_tokens: 550
-      });
+      const reply = await AIService.generateContent(
+        prompt,
+        'gemini-flash-lite-latest',
+        {
+          temperature: 0.35,
+          max_output_tokens: 550
+        },
+        {
+          clientId: bot?.clientId || 'scraperlabs',
+          userId: session?.metadata?.userId || userContact?.userId || 'system',
+          resourceType: 'bot',
+          resourceId: bot?.botId || 'scrapy',
+          resourceName: bot?.name || bot?.botId || 'Bot',
+          operation: 'modular_catalog'
+        }
+      );
       return {
         reply: reply.trim(),
         action: 'CATALOG_RESPONSE',
@@ -1419,7 +1475,18 @@ Responde ÚNICAMENTE en JSON con este formato:
 }`;
 
     try {
-      const aiResult = await AIService.generateJSON(prompt, 'gemini-flash-lite-latest', { temperature: 0.3 });
+      const aiResult = await AIService.generateJSON(
+        prompt,
+        'gemini-flash-lite-latest',
+        { temperature: 0.3 },
+        {
+          clientId: bot?.clientId || 'oferty',
+          resourceType: 'agent',
+          resourceId: bot?.botId || 'oferty',
+          resourceName: bot?.name || 'Oferty Gift Advisor',
+          operation: 'gift_advisor'
+        }
+      );
       
       const searchQueries = Array.isArray(aiResult?.searchQueries) ? aiResult.searchQueries.slice(0, 3) : [];
       let giftProducts = [];

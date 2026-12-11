@@ -395,15 +395,21 @@ exports.trainBot = async (req, res, next) => {
       });
     }
 
+    const trainingOptions = {
+      ...options,
+      userId: req.user?.userId || req.tenant?.userId || 'system',
+      userEmail: req.user?.email || req.tenant?.email || ''
+    };
+
     // Iniciar el entrenamiento en background o síncrono si se solicita
     const isSync = req.query.sync === 'true';
 
     if (isSync) {
-      const result = await BotTrainingService.trainBotFromUrls(botId, urlsToTrain, options);
+      const result = await BotTrainingService.trainBotFromUrls(botId, urlsToTrain, trainingOptions);
       return res.json(result);
     } else {
       // Disparar en background
-      BotTrainingService.trainBotFromUrls(botId, urlsToTrain, options).catch(err => {
+      BotTrainingService.trainBotFromUrls(botId, urlsToTrain, trainingOptions).catch(err => {
         console.error(`[TrainBot Error] Falló entrenamiento background para ${botId}:`, err);
       });
 

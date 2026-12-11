@@ -84,7 +84,17 @@ Responde ÚNICAMENTE un objeto JSON válido con la siguiente estructura:
   }
 }`;
 
-    const enrichedResult = await AIService.generateJSON(prompt, 'gemini-flash-lite-latest', { temperature: 0.2 });
+    const telemetry = {
+      clientId: req.tenant?.defaultClientId || req.user?.clientIds?.[0] || 'oferty',
+      userId: req.user?.userId || req.tenant?.userId || 'system',
+      userEmail: req.user?.email || req.tenant?.email || '',
+      resourceType: 'ai_enrich',
+      resourceId: 'ai-enrich-product',
+      resourceName: 'Enriquecedor de Catálogo IA',
+      operation: 'enrich_product'
+    };
+
+    const enrichedResult = await AIService.generateJSON(prompt, 'gemini-flash-lite-latest', { temperature: 0.2 }, telemetry);
     const cleanData = CatalogRAGService.enforceCatalogStandards(enrichedResult);
 
     return res.json({

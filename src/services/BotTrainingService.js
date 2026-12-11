@@ -54,7 +54,7 @@ class BotTrainingService {
         }
 
         // Estructurar con Gemini Flash Lite
-        const extracted = await this.extractStructuredKnowledge(pageData, bot, customInstructions);
+        const extracted = await this.extractStructuredKnowledge(pageData, bot, customInstructions, options);
 
         // Guardar conocimiento en DynamoDB
         const knowledgeItem = await BotKnowledgeRepository.create({
@@ -156,7 +156,7 @@ class BotTrainingService {
   /**
    * Extrae conocimiento estructurado usando Gemini
    */
-  static async extractStructuredKnowledge(pageData, bot, customInstructions = '') {
+  static async extractStructuredKnowledge(pageData, bot, customInstructions = '', options = {}) {
     const prompt = `Actúa como un extractor y sintetizador de conocimiento de IA para un chatbot empresarial.
 Nombre del Bot: ${bot.name || 'Asistente Virtual'}
 Cliente/Empresa: ${bot.clientId || 'Empresa'}
@@ -194,9 +194,20 @@ Analiza el texto y genera un JSON con la siguiente estructura exacta:
 }`;
 
     try {
-      const result = await AIService.generateJSON(prompt, 'gemini-flash-lite-latest', {
-        temperature: 0.3
-      });
+      const result = await AIService.generateJSON(
+        prompt,
+        'gemini-flash-lite-latest',
+        { temperature: 0.3 },
+        {
+          clientId: bot?.clientId || 'scraperlabs',
+          userId: options?.userId || 'system',
+          userEmail: options?.userEmail || '',
+          resourceType: 'bot_training',
+          resourceId: bot?.botId || 'unknown',
+          resourceName: bot?.name || bot?.botId || 'Bot',
+          operation: 'extract_knowledge'
+        }
+      );
       return result || {};
     } catch (err) {
       console.error('[BotTrainingService] Falló Gemini en estructuración JSON:', err.message);

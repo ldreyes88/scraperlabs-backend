@@ -23,6 +23,7 @@ const whatsappHandler = require('./src/handlers/whatsapp');
 const aiEnrichHandler = require('./src/handlers/ai-enrich');
 const agentTasksHandler = require('./src/handlers/agentTasks');
 const analyticsHandler = require('./src/handlers/analytics');
+const aiUsageHandler = require('./src/handlers/aiUsage');
 
 const app = express();
 
@@ -145,7 +146,10 @@ app.delete('/api/pipelines/:pipelineId', verifyAuth, resolveTenant, pipelinesHan
 app.post('/api/pipelines/:pipelineId/run', verifyAuth, resolveTenant, pipelinesHandler.runPipeline);
 
 // 🧠 AI Enrichment endpoints
-app.post('/api/ai/enrich-product', verifyAuth, aiEnrichHandler.enrichProduct);
+app.post('/api/ai/enrich-product', verifyAuth, resolveTenant, aiEnrichHandler.enrichProduct);
+
+// 🪙 AI Usage & Costs endpoints (tracking exacto multi-tenant por cliente, usuario y recurso)
+app.get('/api/ai-usage/summary', verifyAuth, resolveTenant, aiUsageHandler.getUsageSummary);
 
 // 🧩 Reusable Nodes endpoints (catálogo de nodos independientes)
 app.get('/api/nodes', verifyAuth, resolveTenant, nodesHandler.getAllNodes);

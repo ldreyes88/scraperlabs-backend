@@ -4,6 +4,7 @@ scraperlab-backend/
 │   │   └── database.js                 (Configuración DynamoDB: Providers, Domains, Pipelines, Nodes, etc.)
 │   ├── handlers/
 │   │   ├── analytics.js                (Telemetría /track y dashboard de analítica multi-tenant)
+│   │   ├── aiUsage.js                  (Dashboard de consumo exacto de tokens y costos estimados de IA)
 │   │   ├── bots.js                     (CRUD de bots, entrenamiento de conocimiento y config pública)
 │   │   ├── chat.js                     (Endpoints conversacionales, captura de leads y sesiones)
 │   │   ├── whatsapp.js                 (Webhooks verificación/recepción de WhatsApp Cloud API y envío manual)
@@ -24,7 +25,8 @@ scraperlab-backend/
 │   │   ├── BotTrainingService.js       (Pipeline de ingesta de URLs, limpieza y extracción semántica)
 │   │   ├── ScraperService.js           (Lógica de scraping principal)
 │   │   ├── PipelineService.js          (Orquestador de pipelines, hidratación nodeRef y evaluación de condiciones)
-│   │   ├── AIService.js                (Integración con Gemini AI para matching y prompts)
+│   │   ├── AIService.js                (Integración con Gemini AI para matching, prompts y telemetría exacta de tokens)
+│   │   ├── AIUsageService.js           (Tracking atómico de tokens por cliente/usuario/recurso y estimación de costos USD)
 │   │   ├── ProviderService.js          (Gestión de proveedores)
 │   │   ├── DomainConfigService.js      (Gestión de configuraciones)
 │   │   ├── ClientService.js            (Lógica de clientes)
