@@ -106,14 +106,22 @@ function getModelPricing(modelName = 'gemini-flash-lite-latest') {
   return { model: key || 'gemini-flash-lite-latest', ...DEFAULT_PRICING, label: modelName || DEFAULT_PRICING.label };
 }
 
-function calculateEstimatedCostUsd(modelName, promptTokens = 0, candidatesTokens = 0) {
+function calculateEstimatedCostUsd(modelName, promptTokens = 0, candidatesTokens = 0, cachedTokens = 0) {
   const pricing = getModelPricing(modelName);
-  const inputCost = (Number(promptTokens || 0) / 1_000_000) * pricing.inputPer1M;
+  const totalInput = Math.max(0, Number(promptTokens || 0));
+  const cachedInput = Math.min(totalInput, Math.max(0, Number(cachedTokens || 0)));
+  const uncachedInput = totalInput - cachedInput;
+  // Gemini aplica 75% de descuento (paga 25%) sobre tokens servidos desde caché
+  const inputCost =
+    (uncachedInput / 1_000_000) * pricing.inputPer1M +
+    (cachedInput / 1_000_000) * (pricing.inputPer1M * 0.25);
   const outputCost = (Number(candidatesTokens || 0) / 1_000_000) * pricing.outputPer1M;
   const costUsd = inputCost + outputCost;
+  const savingsUsd = (cachedInput / 1_000_000) * (pricing.inputPer1M * 0.75);
   return {
     costUsd,
     costUsdMicros: Math.round(costUsd * 1_000_000),
+    savingsUsd,
     pricing
   };
 }
@@ -206,11 +214,13 @@ class AIUsageService {
     operation = 'generate',
     model = 'gemini-flash-lite-latest',
     promptTokens = 0,
+    cachedTokens = 0,
     candidatesTokens = 0,
     totalTokens = 0
   } = {}) {
     try {
       const pTokens = Math.max(0, Math.round(Number(promptTokens) || 0));
+      const cachedTok = Math.min(pTokens, Math.max(0, Math.round(Number(cachedTokens) || 0)));
       const cTokens = Math.max(0, Math.round(Number(candidatesTokens) || 0));
       const tTokens = Math.max(pTokens + cTokens, Math.round(Number(totalTokens) || 0));
 
@@ -225,7 +235,7 @@ class AIUsageService {
       const cleanModel = String(model || 'gemini-flash-lite-latest').trim().toLowerCase();
       const cleanOperation = String(operation || 'generate').trim();
 
-      const { costUsdMicros } = calculateEstimatedCostUsd(cleanModel, pTokens, cTokens);
+      const { costUsdMicros } = calculateEstimatedCostUsd(cleanModel, pTokens, cTokens, cachedTok);
 
       const pk = [
         'AI_USAGE',
@@ -258,6 +268,7 @@ class AIUsageService {
                   model = :model,
                   updatedAt = :updatedAt
               ADD promptTokens :promptTokens,
+                  cachedTokens :cachedTokens,
                   candidatesTokens :candidatesTokens,
                   totalTokens :totalTokens,
                   calls :one,
@@ -277,6 +288,7 @@ class AIUsageService {
               ':model': cleanModel,
               ':updatedAt': now,
               ':promptTokens': pTokens,
+              ':cachedTokens': cachedTok,
               ':candidatesTokens': cTokens,
               ':totalTokens': tTokens,
               ':one': 1,
@@ -695,10 +707,12 @@ class AIUsageService {
     // Agregadores globales
     const totals = {
       promptTokens: 0,
+      cachedTokens: 0,
       candidatesTokens: 0,
       totalTokens: 0,
       calls: 0,
-      estimatedCostUsd: 0
+      estimatedCostUsd: 0,
+      estimatedSavingsUsd: 0
     };
 
     const byModelMap = new Map();
@@ -738,20 +752,24 @@ class AIUsageService {
       const rName = rec.resourceName || rId;
       const modelName = String(rec.model || 'gemini-flash-lite-latest').toLowerCase();
       const pTokens = Number(rec.promptTokens || 0);
+      const cachedTok = Number(rec.cachedTokens || 0);
       const cTokens = Number(rec.candidatesTokens || 0);
       const tTokens = Number(rec.totalTokens || pTokens + cTokens);
       const calls = Number(rec.calls || 0);
 
+      const costCalc = calculateEstimatedCostUsd(modelName, pTokens, cTokens, cachedTok);
       const costUsd =
         typeof rec.estimatedCostUsdMicros === 'number' && rec.estimatedCostUsdMicros >= 0
           ? rec.estimatedCostUsdMicros / 1_000_000
-          : calculateEstimatedCostUsd(modelName, pTokens, cTokens).costUsd;
+          : costCalc.costUsd;
 
       totals.promptTokens += pTokens;
+      totals.cachedTokens += cachedTok;
       totals.candidatesTokens += cTokens;
       totals.totalTokens += tTokens;
       totals.calls += calls;
       totals.estimatedCostUsd += costUsd;
+      totals.estimatedSavingsUsd += costCalc.savingsUsd;
 
       if (dailyMap.has(rec.aggDay)) {
         const dBucket = dailyMap.get(rec.aggDay);
@@ -966,10 +984,13 @@ class AIUsageService {
       },
       totals: {
         promptTokens: totals.promptTokens,
+        cachedTokens: totals.cachedTokens,
         candidatesTokens: totals.candidatesTokens,
         totalTokens: totals.totalTokens,
         calls: totals.calls,
         estimatedCostUsd: Number(totals.estimatedCostUsd.toFixed(6)),
+        estimatedSavingsUsd: Number(totals.estimatedSavingsUsd.toFixed(6)),
+        cacheHitRatePercent: totals.promptTokens > 0 ? Number(((totals.cachedTokens / totals.promptTokens) * 100).toFixed(1)) : 0,
         projectedMonthlyCostUsd,
         avgTokensPerCall: totals.calls > 0 ? Math.round(totals.totalTokens / totals.calls) : 0,
         activeClientsWithUsage: byClient.filter((c) => c.usage.calls > 0).length,

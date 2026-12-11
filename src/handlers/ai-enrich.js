@@ -34,21 +34,14 @@ exports.enrichProduct = async (req, res, next) => {
       ? marketplaces.map(m => `${m.name || m.marketplaceName || 'Tienda'}: $${m.currentPrice || m.price || 'N/A'} (${m.url || ''})`).join(' | ')
       : 'Sin datos adicionales de marketplaces';
 
-    const prompt = `# ROL Y OBJETIVO
+    const systemInstruction = `# ROL Y OBJETIVO
 Actúa como un Arquitecto de Datos e Ingeniero de Catálogo experto de Oferty.
-Tu objetivo es analizar un producto existente que fue capturado preliminarmente de un marketplace o catálogo, identificar su ficha técnica real del fabricante y RECOMPONERLO / ENRIQUECERLO siguiendo estrictamente las reglas oficiales y los ejemplos reales del catálogo de Oferty.
-
-# DATOS DEL PRODUCTO A ANALIZAR
-- Nombre recibido en la tienda: "${prodName}"
-- Marca informada: "${prodBrand}"
-- Categoría informada: "${prodCategory}"
-- Imagen/URL contexto: "${prodImage}"
-- Contexto de tiendas/marketplaces: "${mpSummary}"
+Analiza un producto capturado preliminarmente de un marketplace o catálogo, identifica su ficha técnica real del fabricante y RECOMPONLO / ENRIQUÉCELO siguiendo estrictamente las reglas oficiales y ejemplos reales del catálogo de Oferty.
 
 ${ragBundle.combinedContext}
 
 # FORMATO DE RESPUESTA
-Responde ÚNICAMENTE un objeto JSON válido con la siguiente estructura:
+Responde ÚNICAMENTE un objeto JSON válido con la siguiente estructura (omite campos vacíos):
 {
   "family": {
     "familyName": "...",
@@ -57,10 +50,7 @@ Responde ÚNICAMENTE un objeto JSON válido con la siguiente estructura:
     "category": "...",
     "parentCategory": "...",
     "variantFields": ["storage", "color"],
-    "genericSpecs": {
-      "pantalla": "...",
-      "sistema_operativo": "..."
-    }
+    "genericSpecs": { "pantalla": "...", "sistema_operativo": "..." }
   },
   "product": {
     "name": "...",
@@ -71,18 +61,17 @@ Responde ÚNICAMENTE un objeto JSON válido con la siguiente estructura:
     "model": "...",
     "description": "...",
     "variantType": ["storage", "color"],
-    "variantSpecs": {
-      "storage": "512GB",
-      "color": "Plata"
-    },
-    "specs": {
-      "procesador": "...",
-      "ram": "...",
-      "storage": "512GB",
-      "color": "Plata"
-    }
+    "variantSpecs": { "storage": "512GB", "color": "Plata" },
+    "specs": { "procesador": "...", "ram": "...", "storage": "512GB", "color": "Plata" }
   }
 }`;
+
+    const prompt = `# DATOS DEL PRODUCTO A ANALIZAR
+- Nombre: "${prodName}"
+- Marca: "${prodBrand}"
+- Categoría: "${prodCategory}"
+- Imagen/URL: "${prodImage}"
+- Marketplaces: "${mpSummary}"`;
 
     const telemetry = {
       clientId: req.tenant?.defaultClientId || req.user?.clientIds?.[0] || 'oferty',
@@ -94,7 +83,16 @@ Responde ÚNICAMENTE un objeto JSON válido con la siguiente estructura:
       operation: 'enrich_product'
     };
 
-    const enrichedResult = await AIService.generateJSON(prompt, 'gemini-flash-lite-latest', { temperature: 0.2 }, telemetry);
+    const enrichedResult = await AIService.generateJSON(
+      prompt,
+      'gemini-flash-lite-latest',
+      {
+        systemInstruction,
+        temperature: 0.2,
+        max_output_tokens: 2048
+      },
+      telemetry
+    );
     const cleanData = CatalogRAGService.enforceCatalogStandards(enrichedResult);
 
     return res.json({

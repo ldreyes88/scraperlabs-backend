@@ -38,22 +38,33 @@ class AIService {
     const telemetry = telemetryContext || config?.telemetry || null;
 
     try {
-      const model = genAI.getGenerativeModel({
+      const generationConfig = {
+        temperature: config.temperature ?? 0.7,
+        topP: config.topP ?? 0.95,
+        maxOutputTokens: config.max_output_tokens ?? config.maxOutputTokens ?? 2048,
+        responseMimeType: config.responseMimeType || 'text/plain'
+      };
+      if (config.responseSchema) {
+        generationConfig.responseSchema = config.responseSchema;
+      }
+
+      const modelParams = {
         model: cleanModelName,
-        generationConfig: {
-          temperature: config.temperature ?? 0.7,
-          topP: config.topP ?? 0.95,
-          maxOutputTokens: config.max_output_tokens ?? 8192,
-          responseMimeType: config.responseMimeType || 'text/plain'
-        }
-      });
+        generationConfig
+      };
+      if (config.systemInstruction && String(config.systemInstruction).trim().length > 0) {
+        modelParams.systemInstruction = String(config.systemInstruction).trim();
+      }
+
+      const model = genAI.getGenerativeModel(modelParams);
 
       const result = await model.generateContent(prompt);
       const response = await result.response;
 
-      // Captura exacta de tokens reportados por Gemini (usageMetadata)
+      // Captura exacta de tokens reportados por Gemini (incluyendo cachedContentTokenCount)
       const usage = response?.usageMetadata || {};
       const promptTokens = Number(usage.promptTokenCount || 0);
+      const cachedTokens = Number(usage.cachedContentTokenCount || 0);
       const candidatesTokens = Number(usage.candidatesTokenCount || 0);
       const totalTokens = Number(usage.totalTokenCount || (promptTokens + candidatesTokens));
 
@@ -68,6 +79,7 @@ class AIService {
           operation: telemetry?.operation || 'generate_content',
           model: cleanModelName,
           promptTokens,
+          cachedTokens,
           candidatesTokens,
           totalTokens
         }).catch(() => {});

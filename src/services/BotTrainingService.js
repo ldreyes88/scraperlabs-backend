@@ -5,6 +5,7 @@ const BotRepository = require('../repositories/BotRepository');
 const BotKnowledgeRepository = require('../repositories/BotKnowledgeRepository');
 const AIService = require('./AIService');
 const { nowColombiaISO } = require('../utils/time');
+const { deduplicateText } = require('../utils/promptCompressor');
 
 class BotTrainingService {
   /**
@@ -157,47 +158,37 @@ class BotTrainingService {
    * Extrae conocimiento estructurado usando Gemini
    */
   static async extractStructuredKnowledge(pageData, bot, customInstructions = '', options = {}) {
-    const prompt = `Actúa como un extractor y sintetizador de conocimiento de IA para un chatbot empresarial.
-Nombre del Bot: ${bot.name || 'Asistente Virtual'}
-Cliente/Empresa: ${bot.clientId || 'Empresa'}
-Título de la página: ${pageData.title}
-Enlaces de contacto detectados: ${JSON.stringify(pageData.contactLinks)}
-
-Instrucciones adicionales del cliente:
-${customInstructions || 'Extrae información relevante de productos, servicios, precios, preguntas frecuentes y contacto.'}
-
-Contenido textual de la página web:
-"""
-${pageData.text.slice(0, 12000)}
-"""
-
-Analiza el texto y genera un JSON con la siguiente estructura exacta:
+    const cleanedPageText = deduplicateText(pageData.text || '', 9000);
+    const systemInstruction = `Actúa como un extractor y sintetizador de conocimiento de IA para un chatbot empresarial.
+Analiza el texto recibido y genera ÚNICAMENTE un JSON válido con esta estructura exacta:
 {
   "pageTitle": "Título claro de la sección o página",
   "businessSummary": "Resumen ejecutivo de qué ofrece la empresa o esta sección (máximo 3 párrafos concisos)",
-  "keyOfferings": [
-    "Nombre de servicio o producto 1 con breve descripción y precio si se menciona",
-    "Nombre de servicio o producto 2..."
-  ],
-  "faqs": [
-    {
-      "question": "Pregunta frecuente que un cliente haría",
-      "answer": "Respuesta clara y precisa basada estrictamente en el texto"
-    }
-  ],
-  "contactInfo": {
-    "whatsapp": "Número o enlace de WhatsApp si existe",
-    "email": "Correo si existe",
-    "phone": "Teléfono si existe",
-    "supportUrl": "Enlace de ayuda si existe"
-  }
+  "keyOfferings": ["Servicio o producto con breve descripción y precio si se menciona"],
+  "faqs": [{ "question": "Pregunta frecuente", "answer": "Respuesta precisa basada estrictamente en el texto" }],
+  "contactInfo": { "whatsapp": "", "email": "", "phone": "", "supportUrl": "" }
 }`;
+
+    const prompt = `Nombre del Bot: ${bot.name || 'Asistente Virtual'}
+Cliente/Empresa: ${bot.clientId || 'Empresa'}
+Título de la página: ${pageData.title}
+Enlaces de contacto detectados: ${JSON.stringify(pageData.contactLinks)}
+Instrucciones adicionales: ${customInstructions || 'Extrae productos, servicios, precios, FAQs y contacto.'}
+
+Contenido textual limpio:
+"""
+${cleanedPageText}
+"""`;
 
     try {
       const result = await AIService.generateJSON(
         prompt,
         'gemini-flash-lite-latest',
-        { temperature: 0.3 },
+        {
+          systemInstruction,
+          temperature: 0.3,
+          max_output_tokens: 2048
+        },
         {
           clientId: bot?.clientId || 'scraperlabs',
           userId: options?.userId || 'system',

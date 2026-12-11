@@ -67,6 +67,7 @@ scraperlab-backend/
 │       ├── response.js                 (Formateo de respuestas)
 │       ├── time.js                     (Utilidades de tiempo y zona horaria Colombia)
 │       ├── currency.js                 (Manejo de monedas y sanitización)
+│       ├── promptCompressor.js         (Compresión de contexto, deduplicación, tablas compactas y poda de historial)
 │       └── vtex.js                     (Selección de vendedor propio VTEX y extracción de pay_options desde teasers)
 ├── scripts/
 │   ├── createTableAnalytics.js         (Creación de tabla ScraperLab-Analytics con GSI SiteDayIndex y TTL)
