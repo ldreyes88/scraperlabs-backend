@@ -1,6 +1,6 @@
 // src/services/AIUsageService.js
 const { dynamoDB, TABLES } = require('../config/database');
-const { UpdateCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
+const { GetCommand, UpdateCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
 const { nowColombiaISO, toColombiaDateKey } = require('../utils/time');
 const ClientRepository = require('../repositories/ClientRepository');
 const UserRepository = require('../repositories/UserRepository');
@@ -9,7 +9,16 @@ const PipelineRepository = require('../repositories/PipelineRepository');
 
 const userRepo = new UserRepository();
 
-const AI_USAGE_SITE_ID = 'ai_usage';
+const LEGACY_AI_USAGE_SITE_ID = 'ai_usage';
+const CLIENT_SITE_PREFIX = 'ai_usage#';
+const REGISTRY_PK = 'AI_USAGE_REGISTRY';
+
+// Cachés en memoria (patrón igual a AnalyticsService y PipelineRepository)
+const INVENTORY_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutos
+const SUMMARY_CACHE_TTL_MS = 60 * 1000; // 60 segundos
+const registeredClientsMemory = new Set();
+let globalInventoryCache = { data: null, expiresAt: 0 };
+const summaryCache = new Map();
 
 /**
  * Catálogo de tarifas estimadas por 1 millón de tokens (USD)
@@ -81,6 +90,10 @@ function sanitizeKeyPart(value, fallback = 'unknown') {
   return str.replace(/[^a-z0-9_@.-]/g, '_').slice(0, 64) || fallback;
 }
 
+function clientSiteId(clientId) {
+  return `${CLIENT_SITE_PREFIX}${sanitizeKeyPart(clientId, 'scraperlabs')}`;
+}
+
 function getModelPricing(modelName = 'gemini-flash-lite-latest') {
   const key = String(modelName || 'gemini-flash-lite-latest').trim().toLowerCase();
   if (MODEL_PRICING[key]) {
@@ -134,9 +147,54 @@ function shiftDays(dayStr, deltaDays) {
 
 class AIUsageService {
   /**
+   * Registra un clientId en el índice ligero AI_USAGE_REGISTRY (máximo 1 vez por instancia Lambda).
+   */
+  static async ensureClientRegistered(cleanClientId) {
+    const normalized = sanitizeKeyPart(cleanClientId, 'scraperlabs');
+    if (registeredClientsMemory.has(normalized)) return;
+
+    try {
+      await dynamoDB.send(
+        new UpdateCommand({
+          TableName: TABLES.ANALYTICS,
+          Key: { pk: REGISTRY_PK },
+          UpdateExpression: 'SET recordType = :rt, updatedAt = :now ADD clientIds :cidSet',
+          ExpressionAttributeValues: {
+            ':rt': 'ai_usage_registry',
+            ':now': nowColombiaISO(),
+            ':cidSet': new Set([normalized])
+          }
+        })
+      );
+      registeredClientsMemory.add(normalized);
+    } catch (err) {
+      console.warn('[AIUsageService] No se pudo actualizar AI_USAGE_REGISTRY:', err.message);
+    }
+  }
+
+  /**
+   * Lee los clientIds registrados en AI_USAGE_REGISTRY (1 GetItem = 0.5 RCU).
+   */
+  static async getRegisteredClientIds() {
+    try {
+      const res = await dynamoDB.send(
+        new GetCommand({
+          TableName: TABLES.ANALYTICS,
+          Key: { pk: REGISTRY_PK }
+        })
+      );
+      const raw = res?.Item?.clientIds;
+      if (!raw) return [];
+      return Array.from(raw);
+    } catch {
+      return [];
+    }
+  }
+
+  /**
    * Registra de forma atómica el consumo exacto de tokens reportado por Gemini (usageMetadata).
-   * Se guarda en ScraperLab-Analytics bajo siteId='ai_usage' y aggDay='YYYY-MM-DD'
-   * para aprovechar SiteDayIndex sin crear tablas nuevas ni hacer Scans.
+   * Particionado en SiteDayIndex por siteId = 'ai_usage#<clientId>' y aggDay = 'YYYY-MM-DD'
+   * para garantizar consultas O(datos del cliente) sin leer datos de otros tenants.
    */
   static async recordUsage({
     clientId = 'scraperlabs',
@@ -179,52 +237,60 @@ class AIUsageService {
         sanitizeKeyPart(cleanUserId, 'system')
       ].join('#');
 
-      await dynamoDB.send(
-        new UpdateCommand({
-          TableName: TABLES.ANALYTICS,
-          Key: { pk },
-          UpdateExpression: `
-            SET siteId = :siteId,
-                aggDay = :aggDay,
-                recordType = :recordType,
-                clientId = :clientId,
-                userId = :userId,
-                userEmail = :userEmail,
-                resourceType = :resourceType,
-                resourceId = :resourceId,
-                resourceName = :resourceName,
-                lastOperation = :operation,
-                model = :model,
-                updatedAt = :updatedAt
-            ADD promptTokens :promptTokens,
-                candidatesTokens :candidatesTokens,
-                totalTokens :totalTokens,
-                calls :one,
-                estimatedCostUsdMicros :costMicros
-          `,
-          ExpressionAttributeValues: {
-            ':siteId': AI_USAGE_SITE_ID,
-            ':aggDay': aggDay,
-            ':recordType': 'ai_usage',
-            ':clientId': cleanClient,
-            ':userId': cleanUserId,
-            ':userEmail': cleanUserEmail,
-            ':resourceType': cleanResourceType,
-            ':resourceId': cleanResourceId,
-            ':resourceName': cleanResourceName,
-            ':operation': cleanOperation,
-            ':model': cleanModel,
-            ':updatedAt': now,
-            ':promptTokens': pTokens,
-            ':candidatesTokens': cTokens,
-            ':totalTokens': tTokens,
-            ':one': 1,
-            ':costMicros': costUsdMicros
-          }
-        })
-      );
+      const partitionedSiteId = clientSiteId(cleanClient);
 
-      return { ok: true, pk, aggDay, totalTokens: tTokens, costUsdMicros };
+      await Promise.all([
+        dynamoDB.send(
+          new UpdateCommand({
+            TableName: TABLES.ANALYTICS,
+            Key: { pk },
+            UpdateExpression: `
+              SET siteId = :siteId,
+                  aggDay = :aggDay,
+                  recordType = :recordType,
+                  clientId = :clientId,
+                  userId = :userId,
+                  userEmail = :userEmail,
+                  resourceType = :resourceType,
+                  resourceId = :resourceId,
+                  resourceName = :resourceName,
+                  lastOperation = :operation,
+                  model = :model,
+                  updatedAt = :updatedAt
+              ADD promptTokens :promptTokens,
+                  candidatesTokens :candidatesTokens,
+                  totalTokens :totalTokens,
+                  calls :one,
+                  estimatedCostUsdMicros :costMicros
+            `,
+            ExpressionAttributeValues: {
+              ':siteId': partitionedSiteId,
+              ':aggDay': aggDay,
+              ':recordType': 'ai_usage',
+              ':clientId': cleanClient,
+              ':userId': cleanUserId,
+              ':userEmail': cleanUserEmail,
+              ':resourceType': cleanResourceType,
+              ':resourceId': cleanResourceId,
+              ':resourceName': cleanResourceName,
+              ':operation': cleanOperation,
+              ':model': cleanModel,
+              ':updatedAt': now,
+              ':promptTokens': pTokens,
+              ':candidatesTokens': cTokens,
+              ':totalTokens': tTokens,
+              ':one': 1,
+              ':costMicros': costUsdMicros
+            }
+          })
+        ),
+        this.ensureClientRegistered(cleanClient)
+      ]);
+
+      // Invalidar caché local de resúmenes para reflejar el nuevo consumo al instante
+      summaryCache.clear();
+
+      return { ok: true, pk, siteId: partitionedSiteId, aggDay, totalTokens: tTokens, costUsdMicros };
     } catch (error) {
       // Nunca romper una llamada a IA por un fallo de telemetría
       console.warn('[AIUsageService] No se pudo registrar uso de IA:', error.message);
@@ -233,9 +299,9 @@ class AIUsageService {
   }
 
   /**
-   * Consulta todos los registros de uso de IA en un rango de fechas [from, to] usando SiteDayIndex.
+   * Consulta una partición específica en SiteDayIndex [fromDay, toDay].
    */
-  static async queryUsageRecords(fromDay, toDay) {
+  static async querySitePartition(siteIdValue, fromDay, toDay) {
     const items = [];
     let lastKey = null;
 
@@ -245,7 +311,7 @@ class AIUsageService {
         IndexName: 'SiteDayIndex',
         KeyConditionExpression: 'siteId = :siteId AND aggDay BETWEEN :fromDay AND :toDay',
         ExpressionAttributeValues: {
-          ':siteId': AI_USAGE_SITE_ID,
+          ':siteId': siteIdValue,
           ':fromDay': fromDay,
           ':toDay': toDay
         }
@@ -266,6 +332,90 @@ class AIUsageService {
   }
 
   /**
+   * Consulta registros de uso solo para los clientIds necesarios (particionado por clientId).
+   * Incluye retrocompatibilidad con cualquier registro guardado bajo la partición legacy 'ai_usage'.
+   */
+  static async queryUsageRecordsForClients(clientIds = [], fromDay, toDay, includeLegacy = false) {
+    const uniqueSiteIds = new Set(
+      clientIds
+        .filter(Boolean)
+        .map((cid) => clientSiteId(cid))
+    );
+    if (includeLegacy) {
+      uniqueSiteIds.add(LEGACY_AI_USAGE_SITE_ID);
+    }
+
+    const queries = Array.from(uniqueSiteIds).map((sid) =>
+      this.querySitePartition(sid, fromDay, toDay).catch((err) => {
+        console.warn(`[AIUsageService] Error consultando partición ${sid}:`, err.message);
+        return [];
+      })
+    );
+
+    const results = await Promise.all(queries);
+    const dedupMap = new Map();
+    results.flat().forEach((item) => {
+      if (item && item.pk) {
+        dedupMap.set(item.pk, item);
+      }
+    });
+    return Array.from(dedupMap.values());
+  }
+
+  /**
+   * Carga inventario de forma optimizada:
+   * - Si hay clientIds acotados: GetItem / Query por GSI clientId-index (0 Scans de Clients/Bots/Users).
+   * - Si es admin global: usa caché en memoria de 2 minutos para evitar Scans repetidos.
+   */
+  static async loadInventory({ isAdmin, scopedClientIds = null, forceRefresh = false }) {
+    // Caso 1: Consulta acotada a 1 o pocos clientIds (no-admin o filtro por cliente)
+    if (Array.isArray(scopedClientIds) && scopedClientIds.length > 0 && !isAdmin) {
+      const [clientsList, botsLists, allPipelines] = await Promise.all([
+        Promise.all(scopedClientIds.map((cid) => ClientRepository.getClientById(cid).catch(() => null))),
+        Promise.all(scopedClientIds.map((cid) => BotRepository.getByClientId(cid).catch(() => []))),
+        PipelineRepository.getAll().catch(() => [])
+      ]);
+
+      return {
+        allClients: clientsList.filter(Boolean),
+        allUsers: [],
+        allBots: botsLists.flat().filter(Boolean),
+        allPipelines,
+        registeredClientIds: scopedClientIds
+      };
+    }
+
+    // Caso 2: Admin (con caché de inventario de 2 minutos)
+    const now = Date.now();
+    if (!forceRefresh && globalInventoryCache.data && now < globalInventoryCache.expiresAt) {
+      return globalInventoryCache.data;
+    }
+
+    const [allClients, allUsersResult, allBots, allPipelines, registeredClientIds] = await Promise.all([
+      ClientRepository.getAllClients().catch(() => []),
+      userRepo.listUsers({ limit: 500 }).then((r) => (Array.isArray(r?.users) ? r.users : [])).catch(() => []),
+      BotRepository.getAll().catch(() => []),
+      PipelineRepository.getAll().catch(() => []),
+      this.getRegisteredClientIds()
+    ]);
+
+    const inventory = {
+      allClients,
+      allUsers: Array.isArray(allUsersResult) ? allUsersResult : [],
+      allBots,
+      allPipelines,
+      registeredClientIds
+    };
+
+    globalInventoryCache = {
+      data: inventory,
+      expiresAt: now + INVENTORY_CACHE_TTL_MS
+    };
+
+    return inventory;
+  }
+
+  /**
    * Consolida el dashboard exacto de Uso & Costos IA por Cliente/Empresa, Usuarios y Bot/Agente/Pipeline.
    */
   static async getUsageSummary({
@@ -274,7 +424,8 @@ class AIUsageService {
     clientId = '',
     resourceType = '',
     model = '',
-    tenant = null
+    tenant = null,
+    forceRefresh = false
   } = {}) {
     const today = toColombiaDateKey();
     const toDay = isValidDay(to) ? to : today;
@@ -282,9 +433,8 @@ class AIUsageService {
     const days = listDaysBetween(fromDay, toDay);
 
     const isAdmin = !tenant || tenant.isAdmin === true;
-    const allowedClientIds = isAdmin
-      ? null
-      : new Set(Array.isArray(tenant?.clientIds) ? tenant.clientIds : []);
+    const tenantClientIds = Array.isArray(tenant?.clientIds) ? tenant.clientIds : [];
+    const allowedClientIds = isAdmin ? null : new Set(tenantClientIds);
 
     // Validar filtro clientId para no-admin
     const requestedClientId = String(clientId || '').trim();
@@ -294,20 +444,35 @@ class AIUsageService {
       throw err;
     }
 
-    // Cargar en paralelo registros exactos de uso + inventario real (clientes, usuarios, bots, pipelines)
-    const [usageRecords, allClients, allUsersResult, allBots, allPipelines] = await Promise.all([
-      this.queryUsageRecords(fromDay, toDay).catch((err) => {
-        console.warn('[AIUsageService] Error consultando SiteDayIndex:', err.message);
-        return [];
-      }),
-      ClientRepository.getAllClients().catch(() => []),
-      isAdmin
-        ? userRepo.listUsers({ limit: 500 }).then((r) => (Array.isArray(r?.users) ? r.users : [])).catch(() => [])
-        : Promise.resolve([]),
-      BotRepository.getAll().catch(() => []),
-      PipelineRepository.getAll().catch(() => [])
-    ]);
-    const allUsers = Array.isArray(allUsersResult) ? allUsersResult : [];
+    // Revisar caché en memoria (60s) para respuestas instantáneas (< 15 ms)
+    const cacheKey = [
+      isAdmin ? 'admin' : tenantClientIds.slice().sort().join(','),
+      fromDay,
+      toDay,
+      requestedClientId,
+      resourceType,
+      model
+    ].join('|');
+
+    const now = Date.now();
+    if (!forceRefresh && summaryCache.has(cacheKey)) {
+      const cached = summaryCache.get(cacheKey);
+      if (now < cached.expiresAt) {
+        return cached.payload;
+      }
+      summaryCache.delete(cacheKey);
+    }
+
+    // 1. Cargar inventario (puntual para tenant o cacheado 2 min para admin)
+    const scopedClientIds = !isAdmin
+      ? (requestedClientId ? [requestedClientId] : tenantClientIds)
+      : null;
+
+    const { allClients, allUsers, allBots, allPipelines, registeredClientIds } = await this.loadInventory({
+      isAdmin,
+      scopedClientIds,
+      forceRefresh
+    });
 
     // Filtrar inventario según permisos del tenant
     const visibleClients = isAdmin
@@ -323,6 +488,29 @@ class AIUsageService {
       : allPipelines.filter(
           (p) => allowedClientIds.has(p.clientId) || (tenant?.userId && p.ownerUserId === tenant.userId)
         );
+
+    // 2. Determinar exactamente qué particiones siteId consultar en DynamoDB
+    let targetClientIdsForQuery = [];
+    if (requestedClientId) {
+      // Consulta 100% enfocada a 1 solo cliente (0 lectura de otros tenants)
+      targetClientIdsForQuery = [requestedClientId];
+    } else if (!isAdmin) {
+      targetClientIdsForQuery = tenantClientIds;
+    } else {
+      const allKnownCids = new Set(['scraperlabs', 'scraperlab', 'oferty']);
+      visibleClients.forEach((c) => c.clientId && allKnownCids.add(c.clientId));
+      visibleBots.forEach((b) => b.clientId && allKnownCids.add(b.clientId));
+      visiblePipelines.forEach((p) => p.clientId && allKnownCids.add(p.clientId));
+      registeredClientIds.forEach((cid) => cid && allKnownCids.add(cid));
+      targetClientIdsForQuery = Array.from(allKnownCids);
+    }
+
+    const usageRecords = await this.queryUsageRecordsForClients(
+      targetClientIdsForQuery,
+      fromDay,
+      toDay,
+      isAdmin // incluir partición legacy solo en consultas globales de admin
+    );
 
     // Mapas auxiliares de nombres
     const clientNameMap = new Map();
@@ -430,7 +618,6 @@ class AIUsageService {
       const cid = b.clientId || 'scraperlabs';
       const entry = ensureClientEntry(cid);
       entry.inventory.bots += 1;
-      // Un bot con capabilities o orquestación multi-agente cuenta también como agente activo
       entry.inventory.agents += 1;
 
       const rKey = `${cid}#bot#${b.botId}`;
@@ -555,7 +742,6 @@ class AIUsageService {
       const tTokens = Number(rec.totalTokens || pTokens + cTokens);
       const calls = Number(rec.calls || 0);
 
-      // Usar costo guardado en microdólares si existe, o recalcular con tarifa actual
       const costUsd =
         typeof rec.estimatedCostUsdMicros === 'number' && rec.estimatedCostUsdMicros >= 0
           ? rec.estimatedCostUsdMicros / 1_000_000
@@ -567,7 +753,6 @@ class AIUsageService {
       totals.calls += calls;
       totals.estimatedCostUsd += costUsd;
 
-      // 1. Por día
       if (dailyMap.has(rec.aggDay)) {
         const dBucket = dailyMap.get(rec.aggDay);
         dBucket.promptTokens += pTokens;
@@ -577,7 +762,6 @@ class AIUsageService {
         dBucket.estimatedCostUsd += costUsd;
       }
 
-      // 2. Por modelo
       if (!byModelMap.has(modelName)) {
         const pricing = getModelPricing(modelName);
         byModelMap.set(modelName, {
@@ -600,7 +784,6 @@ class AIUsageService {
       mEntry.calls += calls;
       mEntry.estimatedCostUsd += costUsd;
 
-      // 3. Por tipo de recurso
       const rtEntry = byResourceTypeMap.get(rType);
       if (rtEntry) {
         rtEntry.promptTokens += pTokens;
@@ -610,7 +793,6 @@ class AIUsageService {
         rtEntry.estimatedCostUsd += costUsd;
       }
 
-      // 4. Por cliente + usuario + recurso del cliente
       const cEntry = ensureClientEntry(cid);
       cEntry.usage.promptTokens += pTokens;
       cEntry.usage.candidatesTokens += cTokens;
@@ -624,7 +806,6 @@ class AIUsageService {
         cEntry.usage.byResourceType[rType].calls += calls;
       }
 
-      // Modelo dentro del cliente
       if (!cEntry.modelsMap.has(modelName)) {
         const pricing = getModelPricing(modelName);
         cEntry.modelsMap.set(modelName, {
@@ -640,7 +821,6 @@ class AIUsageService {
       cm.costUsd += costUsd;
       cm.calls += calls;
 
-      // Usuario dentro del cliente
       const uId = rec.userId || 'system';
       const uDoc = userByIdMap.get(uId) || (rec.userEmail ? userByEmailMap.get(String(rec.userEmail).toLowerCase()) : null);
       const uKey = uDoc?.userId || uId;
@@ -663,7 +843,6 @@ class AIUsageService {
       cu.calls += calls;
       cu.estimatedCostUsd += costUsd;
 
-      // Recurso dentro del cliente y catálogo global de recursos
       const crKey = `${rType}#${rId}`;
       if (!cEntry.resourcesMap.has(crKey)) {
         cEntry.resourcesMap.set(crKey, {
@@ -713,8 +892,7 @@ class AIUsageService {
       gr.primaryModel = modelName;
     });
 
-    // Construir arrays finales ordenados
-    let byClient = Array.from(clientsMap.values())
+    const byClient = Array.from(clientsMap.values())
       .filter((c) => (!requestedClientId || c.clientId === requestedClientId))
       .map((c) => {
         const sharePercent =
@@ -777,9 +955,10 @@ class AIUsageService {
       .map((c) => ({ clientId: c.clientId, clientName: c.clientName }))
       .sort((a, b) => a.clientName.localeCompare(b.clientName));
 
-    return {
+    const payload = {
       success: true,
       trackingMode: 'exact_realtime',
+      partitionMode: 'per_client_site_index',
       period: {
         from: fromDay,
         to: toDay,
@@ -809,6 +988,17 @@ class AIUsageService {
       availableModels: byModel.map((m) => ({ model: m.model, label: m.label })),
       pricingCatalog: Object.entries(MODEL_PRICING).map(([k, v]) => ({ model: k, ...v }))
     };
+
+    // Guardar en caché 60s (evitando crecimiento ilimitado)
+    if (summaryCache.size > 100) {
+      summaryCache.clear();
+    }
+    summaryCache.set(cacheKey, {
+      payload,
+      expiresAt: now + SUMMARY_CACHE_TTL_MS
+    });
+
+    return payload;
   }
 }
 

@@ -10,7 +10,7 @@ const AIUsageService = require('../services/AIUsageService');
  */
 exports.getUsageSummary = async (req, res, next) => {
   try {
-    const { from, to, clientId, resourceType, model } = req.query;
+    const { from, to, clientId, resourceType, model, refresh } = req.query;
 
     const summary = await AIUsageService.getUsageSummary({
       from,
@@ -18,7 +18,8 @@ exports.getUsageSummary = async (req, res, next) => {
       clientId,
       resourceType,
       model,
-      tenant: req.tenant
+      tenant: req.tenant,
+      forceRefresh: refresh === 'true' || refresh === '1'
     });
 
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
