@@ -4,6 +4,8 @@ const BotRecordRepository = require('../repositories/BotRecordRepository');
 const ChatSessionRepository = require('../repositories/ChatSessionRepository');
 const WhatsAppService = require('./WhatsAppService');
 
+const BOGOTA_OFFSET_MS = -5 * 60 * 60 * 1000; // America/Bogota (UTC-5 fijo, sin cambio de horario)
+
 const COMPLETED_ACTIONS = new Set([
   'BOOKING_CONFIRMED',
   'ORDER_CREATED',
@@ -23,6 +25,7 @@ class FollowUpService {
     const cfg = bot?.followUpConfig || {};
     return {
       abandonedEnabled: Boolean(cfg.abandonedEnabled),
+      abandonedMode: cfg.abandonedMode === 'fixed' ? 'fixed' : 'smart',
       abandonedHours: Math.min(22, Math.max(1, Number(cfg.abandonedHours) || 12)),
       abandonedMessage: cfg.abandonedMessage || '',
       reengagementEnabled: Boolean(cfg.reengagementEnabled),
@@ -30,6 +33,52 @@ class FollowUpService {
       reengagementTemplateName: cfg.reengagementTemplateName || '',
       reengagementLanguage: cfg.reengagementLanguage || 'es_CO'
     };
+  }
+
+  /**
+   * Calcula la fecha óptima UTC para seguimiento de proceso inconcluso (dentro de 24h)
+   * usando hora de Colombia (America/Bogota, UTC-5):
+   * - Madrugada (00:00 - 05:59) -> mismo día 10:00 AM
+   * - Mañana    (06:00 - 11:59) -> mismo día 7:00 PM
+   * - Tarde     (12:00 - 17:59) -> día siguiente 9:00 AM
+   * - Noche     (18:00 - 23:59) -> día siguiente 10:00 AM
+   */
+  static calculateSmartAbandonedDueAt(baseDate = new Date()) {
+    const utcMs = new Date(baseDate).getTime();
+    const bogota = new Date(utcMs + BOGOTA_OFFSET_MS);
+    const hour = bogota.getUTCHours();
+
+    const target = new Date(bogota.getTime());
+    target.setUTCSeconds(0, 0);
+
+    if (hour >= 6 && hour < 12) {
+      target.setUTCHours(19, 0, 0, 0);
+    } else if (hour >= 12 && hour < 18) {
+      target.setUTCDate(target.getUTCDate() + 1);
+      target.setUTCHours(9, 0, 0, 0);
+    } else if (hour >= 18) {
+      target.setUTCDate(target.getUTCDate() + 1);
+      target.setUTCHours(10, 0, 0, 0);
+    } else {
+      target.setUTCHours(10, 0, 0, 0);
+    }
+
+    return new Date(target.getTime() - BOGOTA_OFFSET_MS).toISOString();
+  }
+
+  /**
+   * Calcula la fecha UTC para reengagement (+N días a las 10:00 AM hora Colombia)
+   * evitando envíos en madrugada o noche.
+   */
+  static calculateReengagementDueAt(baseDate = new Date(), days = 30) {
+    const utcMs = new Date(baseDate).getTime();
+    const bogota = new Date(utcMs + BOGOTA_OFFSET_MS);
+
+    const target = new Date(bogota.getTime());
+    target.setUTCDate(target.getUTCDate() + days);
+    target.setUTCHours(10, 0, 0, 0);
+
+    return new Date(target.getTime() - BOGOTA_OFFSET_MS).toISOString();
   }
 
   /**
@@ -62,7 +111,7 @@ class FollowUpService {
       await BotRecordRepository.cancelFollowUp(bot.botId, 'ABANDONED', cleanPhone).catch(() => {});
 
       if (cfg.reengagementEnabled) {
-        const dueAt = new Date(nowMs + cfg.reengagementDays * 24 * 60 * 60 * 1000).toISOString();
+        const dueAt = this.calculateReengagementDueAt(nowMs, cfg.reengagementDays);
         return BotRecordRepository.upsertFollowUp(bot.botId, {
           followUpType: 'REENGAGEMENT',
           sessionId,
@@ -77,9 +126,11 @@ class FollowUpService {
       return null;
     }
 
-    // 2. Si consultó un proceso comercial pero aún no lo cerró -> programar recordatorio en X horas (dentro de 24h)
+    // 2. Si consultó un proceso comercial pero aún no lo cerró -> programar recordatorio en horario óptimo (dentro de 24h)
     if (cfg.abandonedEnabled && PENDING_INTENTS.has(intent)) {
-      const dueAt = new Date(nowMs + cfg.abandonedHours * 60 * 60 * 1000).toISOString();
+      const dueAt = cfg.abandonedMode === 'fixed'
+        ? new Date(nowMs + cfg.abandonedHours * 60 * 60 * 1000).toISOString()
+        : this.calculateSmartAbandonedDueAt(nowMs);
       return BotRecordRepository.upsertFollowUp(bot.botId, {
         followUpType: 'ABANDONED',
         sessionId,
