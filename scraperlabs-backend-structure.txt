@@ -53,6 +53,13 @@ scraperlab-backend/
 │   │   ├── ScraperLabsApiStrategy.js   (Implementación directa interna)
 │   │   ├── DirectAPIStrategy.js        (Llamadas directas a endpoints externos)
 │   │   ├── StrategyFactory.js          (Factory pattern para providers)
+│   │   ├── ai/
+│   │   │   ├── BaseAIStrategy.js       (Contrato base multi-proveedor IA con métricas normalizadas)
+│   │   │   ├── GeminiAIStrategy.js     (Google Gemini con systemInstruction y cachedContentTokenCount)
+│   │   │   ├── OpenAIStrategy.js       (OpenAI / endpoints compatibles con prompt caching automático)
+│   │   │   ├── AnthropicStrategy.js    (Anthropic Claude con cache_control ephemeral hasta 90% ahorro)
+│   │   │   ├── BedrockStrategy.js      (AWS Bedrock Converse API: Amazon Ergo-1.0, Nova y Claude)
+│   │   │   └── AIStrategyFactory.js    (Enrutador multi-proveedor por modelo o configuración)
 │   │   └── domain/
 │   │       ├── BaseDomainStrategy.js   (Clase base para dominios)
 │   │       ├── GenericDynamicStrategy.js (Estrategia dinámica genérica)

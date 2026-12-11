@@ -67,6 +67,13 @@ provider:
     GITHUB_OWNER: ${env:GITHUB_OWNER, 'ldreyes88'}
     GITHUB_AGENT_WORKFLOW_REPO: ${env:GITHUB_AGENT_WORKFLOW_REPO, 'scraperlabs-backend'}
     GEMINI_API_KEY: ${env:GEMINI_API_KEY, ''}
+    OPENAI_API_KEY: ${env:OPENAI_API_KEY, ''}
+    OPENAI_BASE_URL: ${env:OPENAI_BASE_URL, 'https://api.openai.com/v1'}
+    ANTHROPIC_API_KEY: ${env:ANTHROPIC_API_KEY, ''}
+    BEDROCK_MODEL_ID: ${env:BEDROCK_MODEL_ID, 'us.amazon.ergo-1.0'}
+    BEDROCK_REGION: ${env:BEDROCK_REGION, 'us-east-1'}
+    DEFAULT_AI_MODEL: ${env:DEFAULT_AI_MODEL, 'gemini-flash-lite-latest'}
+    AI_FALLBACK_MODEL: ${env:AI_FALLBACK_MODEL, ''}
     TELEGRAM_NOTICE_TOKEN: ${env:TELEGRAM_NOTICE_TOKEN, ''}
     TELEGRAM_NOTICE_CHAT_ID: ${env:TELEGRAM_NOTICE_CHAT_ID, ''}
     WHATSAPP_PHONE_NUMBER_ID: ${env:WHATSAPP_PHONE_NUMBER_ID, ''}
@@ -123,6 +130,13 @@ provider:
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.AGENT_TASKS_TABLE_NAME}/index/*
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.ANALYTICS_TABLE_NAME}
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.ANALYTICS_TABLE_NAME}/index/*
+  - Effect: Allow
+    Action:
+      - bedrock:InvokeModel
+      - bedrock:InvokeModelWithResponseStream
+    Resource:
+      - arn:aws:bedrock:*::foundation-model/*
+      - arn:aws:bedrock:*:*:inference-profile/*
 
 functions:
   api:

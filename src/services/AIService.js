@@ -1,114 +1,104 @@
 // src/services/AIService.js
-const { GoogleGenerativeAI } = require('@google/generative-ai');
+const AIStrategyFactory = require('../strategies/ai/AIStrategyFactory');
 const AIUsageService = require('./AIUsageService');
 
 class AIService {
-  constructor() {
-    this.apiKey = process.env.GEMINI_API_KEY;
-    if (!this.apiKey) {
-      console.warn('GEMINI_API_KEY no configurado en variables de entorno');
-    }
-    // Usamos v1 para mayor estabilidad con modelos 1.5
-    this.genAI = this.apiKey ? new GoogleGenerativeAI(this.apiKey, { apiVersion: 'v1' }) : null;
-  }
-
-  getGenAI() {
-    const currentKey = process.env.GEMINI_API_KEY;
-    if (!currentKey) {
-      throw new Error('Google Generative AI no inicializado - Falta API Key');
-    }
-    if (!this.genAI || this.apiKey !== currentKey) {
-      this.apiKey = currentKey;
-      this.genAI = new GoogleGenerativeAI(this.apiKey, { apiVersion: 'v1' });
-    }
-    return this.genAI;
-  }
-
+  /**
+   * Invoca cualquier proveedor de IA soportado (Gemini, OpenAI, Anthropic, AWS Bedrock/Ergo)
+   * aplicando de forma centralizada:
+   * - systemInstruction separado (Prompt Caching nativo en todos los proveedores)
+   * - Fallback automático a modelo secundario si el principal falla (503/cuota/red)
+   * - Registro exacto de tokens (input, cached, output) y costo USD en AIUsageService
+   */
   async generateContent(prompt, modelName = 'gemini-flash-lite-latest', config = {}, telemetryContext = null) {
-    const genAI = this.getGenAI();
-
-    // Limpieza de nombre y migración automática para evitar 503 (High Demand)
-    let cleanModelName = modelName?.trim() || 'gemini-flash-lite-latest';
-
-    // Si se solicita un modelo de alta demanda o una versión antigua, redirigimos a Flash Lite para estabilidad
-    if (cleanModelName.includes('2.5-flash') || cleanModelName.includes('1.5-flash')) {
-      cleanModelName = 'gemini-flash-lite-latest';
-    }
-
     const telemetry = telemetryContext || config?.telemetry || null;
+    const requestedModel = modelName?.trim() || process.env.DEFAULT_AI_MODEL || 'gemini-flash-lite-latest';
+    const strategy = AIStrategyFactory.resolve(requestedModel, config?.provider);
+    const systemInstruction = config?.systemInstruction || '';
 
+    let result;
     try {
-      const generationConfig = {
-        temperature: config.temperature ?? 0.7,
-        topP: config.topP ?? 0.95,
-        maxOutputTokens: config.max_output_tokens ?? config.maxOutputTokens ?? 2048,
-        responseMimeType: config.responseMimeType || 'text/plain'
-      };
-      if (config.responseSchema) {
-        generationConfig.responseSchema = config.responseSchema;
+      result = await strategy.invoke({
+        prompt,
+        systemInstruction,
+        model: requestedModel,
+        config
+      });
+    } catch (primaryError) {
+      const fallbackModel = config?.fallbackModel || process.env.AI_FALLBACK_MODEL || '';
+      if (fallbackModel && fallbackModel.trim() !== requestedModel) {
+        console.warn(
+          `[AIService] Falló ${strategy.providerName}/${requestedModel} (${primaryError.message}). Intentando fallback con ${fallbackModel}...`
+        );
+        const fallbackStrategy = AIStrategyFactory.resolve(fallbackModel, config?.fallbackProvider);
+        result = await fallbackStrategy.invoke({
+          prompt,
+          systemInstruction,
+          model: fallbackModel,
+          config
+        });
+      } else {
+        console.error(`[AIService] Error calling ${strategy.providerName} (${requestedModel}):`, primaryError.message);
+        throw primaryError;
       }
-
-      const modelParams = {
-        model: cleanModelName,
-        generationConfig
-      };
-      if (config.systemInstruction && String(config.systemInstruction).trim().length > 0) {
-        modelParams.systemInstruction = String(config.systemInstruction).trim();
-      }
-
-      const model = genAI.getGenerativeModel(modelParams);
-
-      const result = await model.generateContent(prompt);
-      const response = await result.response;
-
-      // Captura exacta de tokens reportados por Gemini (incluyendo cachedContentTokenCount)
-      const usage = response?.usageMetadata || {};
-      const promptTokens = Number(usage.promptTokenCount || 0);
-      const cachedTokens = Number(usage.cachedContentTokenCount || 0);
-      const candidatesTokens = Number(usage.candidatesTokenCount || 0);
-      const totalTokens = Number(usage.totalTokenCount || (promptTokens + candidatesTokens));
-
-      if (totalTokens > 0 || promptTokens > 0 || candidatesTokens > 0) {
-        await AIUsageService.recordUsage({
-          clientId: telemetry?.clientId || 'scraperlabs',
-          userId: telemetry?.userId || 'system',
-          userEmail: telemetry?.userEmail || '',
-          resourceType: telemetry?.resourceType || 'bot',
-          resourceId: telemetry?.resourceId || 'general',
-          resourceName: telemetry?.resourceName || telemetry?.resourceId || 'General',
-          operation: telemetry?.operation || 'generate_content',
-          model: cleanModelName,
-          promptTokens,
-          cachedTokens,
-          candidatesTokens,
-          totalTokens
-        }).catch(() => {});
-      }
-
-      return response.text();
-    } catch (error) {
-      console.error('Error calling Gemini API:', error);
-      throw error;
     }
+
+    // Registro exacto de telemetría de tokens y caché en AIUsageService
+    const usage = result?.usage || {};
+    const promptTokens = Number(usage.promptTokens || 0);
+    const cachedTokens = Number(usage.cachedTokens || 0);
+    const candidatesTokens = Number(usage.candidatesTokens || 0);
+    const totalTokens = Number(usage.totalTokens || (promptTokens + candidatesTokens));
+
+    if (totalTokens > 0 || promptTokens > 0 || candidatesTokens > 0) {
+      await AIUsageService.recordUsage({
+        clientId: telemetry?.clientId || 'scraperlabs',
+        userId: telemetry?.userId || 'system',
+        userEmail: telemetry?.userEmail || '',
+        resourceType: telemetry?.resourceType || 'bot',
+        resourceId: telemetry?.resourceId || 'general',
+        resourceName: telemetry?.resourceName || telemetry?.resourceId || 'General',
+        operation: telemetry?.operation || 'generate_content',
+        provider: result.provider || strategy.providerName,
+        model: result.model || requestedModel,
+        promptTokens,
+        cachedTokens,
+        candidatesTokens,
+        totalTokens
+      }).catch(() => {});
+    }
+
+    return result.text;
   }
 
   async generateJSON(prompt, modelName = 'gemini-flash-lite-latest', config = {}, telemetryContext = null) {
-    // Forzamos modo JSON nativo y una temperatura más baja para mayor precisión técnica
     const jsonConfig = {
       temperature: 0.4,
       ...config,
       responseMimeType: 'application/json'
     };
+
     const response = await this.generateContent(prompt, modelName, jsonConfig, telemetryContext);
 
     try {
-      // Limpiar Markdown si existe (fallback por si acaso)
-      const cleaned = response.replace(/```(json)?|```/gi, '').trim();
+      // Limpiar bloques Markdown o texto envolvente si algún modelo lo agrega
+      let cleaned = String(response || '').replace(/```(?:json)?|```/gi, '').trim();
+      if (!cleaned.startsWith('{') && !cleaned.startsWith('[')) {
+        const firstBrace = cleaned.indexOf('{');
+        const lastBrace = cleaned.lastIndexOf('}');
+        if (firstBrace !== -1 && lastBrace > firstBrace) {
+          cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+        }
+      }
       return JSON.parse(cleaned);
     } catch (error) {
-      console.error('Error parsing JSON from Gemini:', response);
+      console.error('[AIService] Error parsing JSON response:', response);
       throw new Error('La respuesta de la IA no es un JSON válido');
     }
+  }
+
+  listProviders() {
+    return AIStrategyFactory.listProviders();
   }
 }
 

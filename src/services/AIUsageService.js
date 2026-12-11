@@ -21,59 +21,141 @@ let globalInventoryCache = { data: null, expiresAt: 0 };
 const summaryCache = new Map();
 
 /**
- * Catálogo de tarifas estimadas por 1 millón de tokens (USD)
- * Referencia oficial de Google Gemini Developer API (estándar).
+ * Catálogo de tarifas estimadas por 1 millón de tokens (USD) multi-proveedor
+ * + descuento de Prompt Caching propio de cada proveedor (cacheDiscountRate).
  */
 const MODEL_PRICING = {
+  // --- Google Gemini (75% descuento en tokens cacheados) ---
   'gemini-flash-lite-latest': {
     label: 'Gemini Flash Lite',
     provider: 'Google Gemini',
     inputPer1M: 0.10,
-    outputPer1M: 0.40
+    outputPer1M: 0.40,
+    cacheDiscountRate: 0.75
   },
   'gemini-2.0-flash-lite': {
     label: 'Gemini 2.0 Flash Lite',
     provider: 'Google Gemini',
     inputPer1M: 0.075,
-    outputPer1M: 0.30
+    outputPer1M: 0.30,
+    cacheDiscountRate: 0.75
   },
   'gemini-2.5-flash-lite': {
     label: 'Gemini 2.5 Flash Lite',
     provider: 'Google Gemini',
     inputPer1M: 0.10,
-    outputPer1M: 0.40
+    outputPer1M: 0.40,
+    cacheDiscountRate: 0.75
   },
   'gemini-2.0-flash': {
     label: 'Gemini 2.0 Flash',
     provider: 'Google Gemini',
     inputPer1M: 0.10,
-    outputPer1M: 0.40
+    outputPer1M: 0.40,
+    cacheDiscountRate: 0.75
   },
   'gemini-2.5-flash': {
     label: 'Gemini 2.5 Flash',
     provider: 'Google Gemini',
     inputPer1M: 0.30,
-    outputPer1M: 2.50
+    outputPer1M: 2.50,
+    cacheDiscountRate: 0.75
   },
   'gemini-2.5-pro': {
     label: 'Gemini 2.5 Pro',
     provider: 'Google Gemini',
     inputPer1M: 1.25,
-    outputPer1M: 10.00
+    outputPer1M: 10.00,
+    cacheDiscountRate: 0.75
   },
-  'gemini-1.5-pro': {
-    label: 'Gemini 1.5 Pro',
-    provider: 'Google Gemini',
-    inputPer1M: 1.25,
-    outputPer1M: 5.00
+  // --- OpenAI (50% descuento en tokens cacheados) ---
+  'gpt-4o-mini': {
+    label: 'GPT-4o mini',
+    provider: 'OpenAI',
+    inputPer1M: 0.15,
+    outputPer1M: 0.60,
+    cacheDiscountRate: 0.50
+  },
+  'gpt-4.1-mini': {
+    label: 'GPT-4.1 mini',
+    provider: 'OpenAI',
+    inputPer1M: 0.40,
+    outputPer1M: 1.60,
+    cacheDiscountRate: 0.75
+  },
+  'gpt-4.1-nano': {
+    label: 'GPT-4.1 nano',
+    provider: 'OpenAI',
+    inputPer1M: 0.10,
+    outputPer1M: 0.40,
+    cacheDiscountRate: 0.75
+  },
+  'gpt-4o': {
+    label: 'GPT-4o',
+    provider: 'OpenAI',
+    inputPer1M: 2.50,
+    outputPer1M: 10.00,
+    cacheDiscountRate: 0.50
+  },
+  // --- Anthropic Claude (90% descuento en cache_read_input_tokens) ---
+  'claude-3-5-haiku-latest': {
+    label: 'Claude 3.5 Haiku',
+    provider: 'Anthropic',
+    inputPer1M: 0.80,
+    outputPer1M: 4.00,
+    cacheDiscountRate: 0.90
+  },
+  'claude-3-7-sonnet-latest': {
+    label: 'Claude 3.7 Sonnet',
+    provider: 'Anthropic',
+    inputPer1M: 3.00,
+    outputPer1M: 15.00,
+    cacheDiscountRate: 0.90
+  },
+  'claude-sonnet-4-20250514': {
+    label: 'Claude Sonnet 4',
+    provider: 'Anthropic',
+    inputPer1M: 3.00,
+    outputPer1M: 15.00,
+    cacheDiscountRate: 0.90
+  },
+  // --- AWS Bedrock / Amazon Ergo & Nova (90% descuento en cacheReadInputTokens) ---
+  'us.amazon.ergo-1.0': {
+    label: 'Amazon Ergo 1.0 (Bedrock)',
+    provider: 'AWS Bedrock',
+    inputPer1M: 0.35,
+    outputPer1M: 1.40,
+    cacheDiscountRate: 0.90
+  },
+  'amazon.nova-micro-v1:0': {
+    label: 'Amazon Nova Micro (Bedrock)',
+    provider: 'AWS Bedrock',
+    inputPer1M: 0.035,
+    outputPer1M: 0.14,
+    cacheDiscountRate: 0.75
+  },
+  'amazon.nova-lite-v1:0': {
+    label: 'Amazon Nova Lite (Bedrock)',
+    provider: 'AWS Bedrock',
+    inputPer1M: 0.06,
+    outputPer1M: 0.24,
+    cacheDiscountRate: 0.75
+  },
+  'amazon.nova-pro-v1:0': {
+    label: 'Amazon Nova Pro (Bedrock)',
+    provider: 'AWS Bedrock',
+    inputPer1M: 0.80,
+    outputPer1M: 3.20,
+    cacheDiscountRate: 0.75
   }
 };
 
 const DEFAULT_PRICING = {
-  label: 'Gemini (Tarifa Base)',
-  provider: 'Google Gemini',
-  inputPer1M: 0.10,
-  outputPer1M: 0.40
+  label: 'Modelo IA (Tarifa Base)',
+  provider: 'AI Provider',
+  inputPer1M: 0.15,
+  outputPer1M: 0.60,
+  cacheDiscountRate: 0.75
 };
 
 const RESOURCE_TYPE_LABELS = {
@@ -111,13 +193,13 @@ function calculateEstimatedCostUsd(modelName, promptTokens = 0, candidatesTokens
   const totalInput = Math.max(0, Number(promptTokens || 0));
   const cachedInput = Math.min(totalInput, Math.max(0, Number(cachedTokens || 0)));
   const uncachedInput = totalInput - cachedInput;
-  // Gemini aplica 75% de descuento (paga 25%) sobre tokens servidos desde caché
+  const discountRate = Number(pricing.cacheDiscountRate ?? 0.75);
   const inputCost =
     (uncachedInput / 1_000_000) * pricing.inputPer1M +
-    (cachedInput / 1_000_000) * (pricing.inputPer1M * 0.25);
+    (cachedInput / 1_000_000) * (pricing.inputPer1M * (1 - discountRate));
   const outputCost = (Number(candidatesTokens || 0) / 1_000_000) * pricing.outputPer1M;
   const costUsd = inputCost + outputCost;
-  const savingsUsd = (cachedInput / 1_000_000) * (pricing.inputPer1M * 0.75);
+  const savingsUsd = (cachedInput / 1_000_000) * (pricing.inputPer1M * discountRate);
   return {
     costUsd,
     costUsdMicros: Math.round(costUsd * 1_000_000),
