@@ -295,16 +295,19 @@ class AIUsageService {
     }
 
     // Cargar en paralelo registros exactos de uso + inventario real (clientes, usuarios, bots, pipelines)
-    const [usageRecords, allClients, allUsers, allBots, allPipelines] = await Promise.all([
+    const [usageRecords, allClients, allUsersResult, allBots, allPipelines] = await Promise.all([
       this.queryUsageRecords(fromDay, toDay).catch((err) => {
         console.warn('[AIUsageService] Error consultando SiteDayIndex:', err.message);
         return [];
       }),
       ClientRepository.getAllClients().catch(() => []),
-      isAdmin ? userRepo.getAllUsers().catch(() => []) : Promise.resolve([]),
+      isAdmin
+        ? userRepo.listUsers({ limit: 500 }).then((r) => (Array.isArray(r?.users) ? r.users : [])).catch(() => [])
+        : Promise.resolve([]),
       BotRepository.getAll().catch(() => []),
       PipelineRepository.getAll().catch(() => [])
     ]);
+    const allUsers = Array.isArray(allUsersResult) ? allUsersResult : [];
 
     // Filtrar inventario según permisos del tenant
     const visibleClients = isAdmin
