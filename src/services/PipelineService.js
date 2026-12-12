@@ -257,6 +257,9 @@ class PipelineService {
       case 'LIVE_HUNTER_SEARCH':
         output = await this.handleHunterScraping(node, state);
         break;
+      case 'HUNTER_VERIFY_VARIANTS':
+        output = await this.handleHunterVerifyVariants(node, state);
+        break;
       default:
         throw new Error(`Tipo de nodo no soportado: ${node.type}`);
     }
@@ -856,6 +859,8 @@ class PipelineService {
    */
   async handleHunterScraping(node, state) {
     const query = state.input?.query || state.input?.name || state.input?.product_family_name || '';
+    const isDiscoveryMode = node.config?.mode === 'discovery' || Boolean(state.input?.discoveryMode);
+    const limitPerMarket = Number(node.config?.limitPerMarket || (isDiscoveryMode ? 6 : 3));
     const rawMarkets = state.input?.marketplaces || node.config?.marketplaces || ['exito', 'alkosto', 'mercadolibre'];
     const isGift = Boolean(state.input?.isGift);
 
@@ -983,9 +988,9 @@ class PipelineService {
       // 1. TIENDAS VTEX COLOMBIA (Éxito, Jumbo, Metro, Olímpica, Panamericana — API directa < 200ms)
       if (marketCfg?.vtex) {
         try {
-          const items = await searchVtexProducts(marketCfg.domainId, searchTerms, 3);
+          const items = await searchVtexProducts(marketCfg.domainId, searchTerms, limitPerMarket);
           if (items.length > 0) {
-            candidates = items.map((item, idx) => ({
+            candidates = items.slice(0, limitPerMarket).map((item, idx) => ({
               marketplace: marketCfg.name,
               marketplaceName: marketCfg.name,
               store: marketCfg.name,
@@ -1029,13 +1034,13 @@ class PipelineService {
               'X-Algolia-Application-Id': appId,
               'X-Algolia-API-Key': apiKey
             },
-            body: JSON.stringify({ query: searchTerms, hitsPerPage: 3 })
+            body: JSON.stringify({ query: searchTerms, hitsPerPage: limitPerMarket })
           });
 
           if (res.ok) {
             const data = await res.json();
             if (Array.isArray(data.hits) && data.hits.length > 0) {
-              candidates = data.hits.slice(0, 3).map((hit, idx) => {
+              candidates = data.hits.slice(0, limitPerMarket).map((hit, idx) => {
                 const price = toSafeNumber(hit.lowestprice_double || hit.discountprice_double || hit.pricevalue_cop_double, 0);
                 const origPrice = toSafeNumber(hit.baseprice_cop_string || hit.pricevalue_cop_double, price);
                 const discount = toSafeNumber(hit.percentagediscount_string, (origPrice > price && origPrice > 0 ? Math.round(((origPrice - price) / origPrice) * 100) : 0));
@@ -1082,7 +1087,7 @@ class PipelineService {
             const json = await res.json();
             const results = json?.data?.results || [];
             if (Array.isArray(results) && results.length > 0) {
-              candidates = results.slice(0, 3).map((item, idx) => {
+              candidates = results.slice(0, limitPerMarket).map((item, idx) => {
                 const prices = Array.isArray(item.prices) ? item.prices : [];
                 const internetObj = prices.find((p) => String(p.type).toUpperCase() === 'INTERNET') || prices[0];
                 const normalObj = prices.find((p) => String(p.type).toUpperCase() === 'NORMAL') || internetObj;
@@ -1145,9 +1150,9 @@ class PipelineService {
         try {
           // saveLog = false para no duplicar un registro 'simple' por cada tienda consultada dentro de un pipeline
           // limit: 3 para extraer únicamente el top 2-3 de resultados por comercio
-          const scrapeRes = await ScraperService.scrapeUrl(searchUrl, false, 'search', null, null, 'simple', { limit: 3 });
+          const scrapeRes = await ScraperService.scrapeUrl(searchUrl, false, 'search', null, null, 'simple', { limit: limitPerMarket });
           if (scrapeRes && scrapeRes.success && Array.isArray(scrapeRes.data?.results) && scrapeRes.data.results.length > 0) {
-            candidates = scrapeRes.data.results.slice(0, 3).map((res, idx) => {
+            candidates = scrapeRes.data.results.slice(0, limitPerMarket).map((res, idx) => {
               const price = toSafeNumber(res.currentPrice || res.price, 0);
               const origPrice = toSafeNumber(res.originalPrice || res.price, price);
               const discount = toSafeNumber(res.discount, (origPrice > price && origPrice > 0 ? Math.round(((origPrice - price) / origPrice) * 100) : 0));
@@ -1176,6 +1181,20 @@ class PipelineService {
       }
 
       if (candidates.length === 0) return null;
+
+      // En modo discovery devolvemos todos los resultados con precio válido de la tienda
+      // para que Gemini identifique todas las variantes realmente disponibles en Colombia
+      if (isDiscoveryMode) {
+        const validItems = candidates
+          .filter(c => Number(c.currentPrice) > 0)
+          .map(c => ({
+            ...c,
+            success: true,
+            storeKey: key,
+            scrapedTitle: c.name
+          }));
+        return validItems.length > 0 ? validItems : null;
+      }
 
       // Evaluar cada candidato con el motor de scoring lógico de homología
       let bestCandidate = null;
@@ -1207,7 +1226,28 @@ class PipelineService {
     });
 
     const settled = await Promise.all(promises);
-    const marketplacesFound = settled.filter(Boolean);
+    const flatSettled = isDiscoveryMode
+      ? settled.filter(Boolean).flat()
+      : settled.filter(Boolean);
+    const marketplacesFound = flatSettled;
+
+    // Resumen compacto de descubrimiento para inyectar en prompts de Gemini (hunter_first)
+    const discoveryItems = flatSettled.map(m => ({
+      marketplace: m.marketplace || m.store,
+      title: m.name || m.title,
+      brand: m.brand || '',
+      currentPrice: m.currentPrice,
+      originalPrice: m.originalPrice,
+      discount: m.discount || 0,
+      url: m.url,
+      image: m.image || null
+    }));
+
+    const discoverySummary = discoveryItems.length > 0
+      ? discoveryItems.map((it, idx) =>
+          `${idx + 1}. [${it.marketplace}] ${it.title} | Precio: $${Number(it.currentPrice || 0).toLocaleString('es-CO')} COP | URL: ${it.url}`
+        ).join('\n')
+      : 'No se encontraron ofertas activas en los marketplaces consultados de Colombia.';
 
     // Clasificación Determinística / Heurística (100% libre de IA para máximo rendimiento y costo $0)
     const normalizedText = `${query} ${marketplacesFound.map(m => m.name).join(' ')}`
@@ -1262,11 +1302,117 @@ class PipelineService {
       isTechOrElectro: Boolean(classification.isTechOrElectro),
       giftRecommendation: null,
       marketplacesFound,
-      totalMarketsFound: marketplacesFound.length
+      totalMarketsFound: marketplacesFound.length,
+      discoveryItems,
+      discoverySummary
     };
 
     state.output = outputResult;
     return outputResult;
+  }
+
+  /**
+   * Manejador de HUNTER_VERIFY_VARIANTS (Estrategia gemini_first)
+   * Recibe la familia y variantes propuestas por Gemini y valida cada variante en Colombia
+   * usando Hunter IA para filtrar variantes fantasma que no se venden en el país.
+   */
+  async handleHunterVerifyVariants(node, state) {
+    const sourceNodeId = node.config?.sourceNodeId || 'gemini_cataloger';
+    const catalogData = state.nodes?.[sourceNodeId] || state.output || {};
+    const family = catalogData.family || null;
+    const proposedProducts = Array.isArray(catalogData.products) ? catalogData.products : [];
+    const targetMarkets = node.config?.marketplaces || state.input?.marketplaces || [
+      'alkosto', 'exito', 'mercadolibre', 'falabella', 'ktronix', 'homecenter'
+    ];
+
+    console.log(`[HunterVerify] Validando ${proposedProducts.length} variantes propuestas por Gemini en Colombia...`);
+
+    const verifiedProducts = [];
+    const discardedProducts = [];
+
+    // Procesar en lotes de 3 para mantener velocidad y evitar saturar scrapers
+    const BATCH_SIZE = 3;
+    for (let i = 0; i < proposedProducts.length; i += BATCH_SIZE) {
+      const batch = proposedProducts.slice(i, i + BATCH_SIZE);
+      const batchResults = await Promise.all(batch.map(async (prod) => {
+        const subState = {
+          input: {
+            query: prod.name,
+            name: prod.name,
+            brand: prod.brand || family?.brand || '',
+            category: prod.category || family?.category || '',
+            model: prod.model || '',
+            specs: prod.specs || {},
+            marketplaces: targetMarkets
+          },
+          nodes: {}
+        };
+
+        try {
+          const hunterRes = await this.handleHunterScraping(
+            { id: `${node.id}_check`, type: 'HUNTER_SCRAPING', config: { marketplaces: targetMarkets, limitPerMarket: 3 } },
+            subState
+          );
+          const offers = (hunterRes?.marketplacesFound || []).map(o => ({
+            marketplace: o.marketplace || o.store,
+            title: o.name || o.title,
+            currentPrice: o.currentPrice,
+            originalPrice: o.originalPrice,
+            discount: o.discount || 0,
+            url: o.url,
+            image: o.image || null,
+            homologyScore: o.homologyScore || 0
+          }));
+
+          const firstImg = offers.find(o => o.image)?.image || null;
+          return {
+            product: {
+              ...prod,
+              image: prod.image || firstImg || undefined,
+              availableInColombia: offers.length > 0,
+              verifiedOffersCount: offers.length,
+              verifiedOffers: offers
+            },
+            hasOffers: offers.length > 0
+          };
+        } catch (err) {
+          console.warn(`[HunterVerify] Error verificando variante "${prod.name}":`, err.message);
+          return {
+            product: {
+              ...prod,
+              availableInColombia: false,
+              verifiedOffersCount: 0,
+              verifiedOffers: []
+            },
+            hasOffers: false
+          };
+        }
+      }));
+
+      for (const r of batchResults) {
+        if (r.hasOffers) {
+          verifiedProducts.push(r.product);
+        } else {
+          discardedProducts.push(r.product);
+        }
+      }
+    }
+
+    const result = {
+      success: true,
+      strategy: 'gemini_first',
+      family,
+      products: verifiedProducts,
+      discardedProducts,
+      stats: {
+        proposedCount: proposedProducts.length,
+        verifiedCount: verifiedProducts.length,
+        discardedCount: discardedProducts.length
+      }
+    };
+
+    state.output = result;
+    return result;
   }
 }
 
