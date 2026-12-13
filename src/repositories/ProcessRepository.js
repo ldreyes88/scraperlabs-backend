@@ -7,6 +7,9 @@ class ProcessRepository {
   static async create(logData) {
     try {
       const processId = uuidv4();
+      const ttlDays = Number(
+        logData.ttlDays || (logData.pipelineId === 'live-search-hunter' ? 7 : 90)
+      );
       const item = {
         logId: processId,
         processId: processId, // Alias para mejor semántica
@@ -15,7 +18,7 @@ class ProcessRepository {
         userEmail: logData.userEmail || null,
         ...logData,
         timestamp: logData.timestamp || nowColombiaISO(),
-        ttl: Math.floor(Date.now() / 1000) + (90 * 24 * 60 * 60) // 90 días
+        ttl: Math.floor(Date.now() / 1000) + (ttlDays * 24 * 60 * 60)
       };
 
       await dynamoDB.send(
