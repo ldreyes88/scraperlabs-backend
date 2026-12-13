@@ -236,15 +236,27 @@ const me = async (req, res) => {
         if (Array.isArray(c.allowedModules) && c.allowedModules.length > 0) {
           c.allowedModules.forEach(m => modulesSet.add(m));
         } else {
-          // Si no tiene lista específica pero tiene acceso empresarial, dar módulos por defecto
-          ['analytics', 'consultar', 'pipelines', 'nodes', 'bots', 'leads', 'process'].forEach(m => modulesSet.add(m));
+          // Por defecto para clientes sin lista explícita: solo sus Agentes IA y Leads
+          ['bots', 'leads'].forEach(m => modulesSet.add(m));
         }
       });
+
+      // Si el usuario tiene acceso al panel por plan de bots/pipelines sin registro en Clients
+      if (modulesSet.size === 0 && (user.hasEnterpriseAccess || (user.planLimits && user.planLimits.maxBots > 0))) {
+        modulesSet.add('bots');
+        modulesSet.add('leads');
+      }
+      if (user.planLimits && Number(user.planLimits.maxPipelines) > 0) {
+        modulesSet.add('pipelines');
+      }
 
       // Módulos personalizados a nivel de usuario si existen
       if (Array.isArray(user.customModules)) {
         user.customModules.forEach(m => modulesSet.add(m));
       }
+
+      // Nunca exponer backlog interno a usuarios no-admin
+      modulesSet.delete('backlog');
 
       authorizedModules = Array.from(modulesSet);
     }
