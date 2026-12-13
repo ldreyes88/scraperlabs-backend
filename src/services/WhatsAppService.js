@@ -32,6 +32,7 @@ class WhatsAppService {
   static formatForWhatsApp(text = '') {
     if (!text) return '';
     return String(text)
+      .replace(/^(\s*)\*\s+/gm, '$1• ')
       .replace(/\*{2,}([^*\n]+?)\*{2,}/g, '*$1*')
       .replace(/^#{1,4}\s+(.+)$/gm, '*$1*')
       .trim();
@@ -127,7 +128,7 @@ class WhatsAppService {
       return this.sendTextMessage({ to, text, contextMessageId, bot });
     }
 
-    const formattedText = this.formatForWhatsApp(text).slice(0, 1020);
+    const fullText = this.formatForWhatsApp(text);
     const isUserId = typeof to === 'string' && to.includes('.');
     const cleanTo = isUserId ? to.trim() : String(to).replace(/\D/g, '');
     const credentials = this.getWhatsAppCredentials(bot);
@@ -139,11 +140,23 @@ class WhatsAppService {
       };
     }
 
+    // Meta impone un límite de 1024 caracteres al body de mensajes interactivos.
+    // Si la respuesta completa excede 1020 chars, enviamos primero el texto íntegro
+    // y luego los botones/lista para evitar recortar productos o precios.
+    let interactiveBodyText = fullText;
+    let interactiveContextId = contextMessageId;
+    let textSendResult = null;
+    if (fullText.length > 1020) {
+      textSendResult = await this.sendTextMessage({ to, text: fullText, contextMessageId, bot });
+      interactiveBodyText = 'Selecciona una opción para continuar 👇';
+      interactiveContextId = null;
+    }
+
     const useList = interactiveOptions.type === 'list' || items.length > 3;
     const interactivePayload = useList
       ? {
           type: 'list',
-          body: { text: formattedText },
+          body: { text: interactiveBodyText },
           action: {
             button: String(interactiveOptions.buttonLabel || 'Ver opciones').slice(0, 20),
             sections: [
@@ -160,7 +173,7 @@ class WhatsAppService {
         }
       : {
           type: 'button',
-          body: { text: formattedText },
+          body: { text: interactiveBodyText },
           action: {
             buttons: items.slice(0, 3).map((item, idx) => ({
               type: 'reply',
@@ -179,7 +192,7 @@ class WhatsAppService {
       to: cleanTo,
       type: 'interactive',
       interactive: interactivePayload,
-      ...(contextMessageId ? { context: { message_id: contextMessageId } } : {})
+      ...(interactiveContextId ? { context: { message_id: interactiveContextId } } : {})
     };
 
     try {
@@ -202,6 +215,9 @@ class WhatsAppService {
         `[WhatsAppService] Falló mensaje interactivo a ${cleanTo}, aplicando fallback a texto:`,
         JSON.stringify(error.response?.data || error.message)
       );
+      if (textSendResult?.success) {
+        return textSendResult;
+      }
       return this.sendTextMessage({ to, text, contextMessageId, bot });
     }
   }
@@ -215,7 +231,8 @@ class WhatsAppService {
       throw new Error('Parámetros "to" y "templateName" son obligatorios para enviar plantilla');
     }
 
-    const cleanTo = String(to).replace(/\D/g, '');
+    const isUserId = typeof to === 'string' && to.includes('.');
+    const cleanTo = isUserId ? to.trim() : String(to).replace(/\D/g, '');
     const credentials = this.getWhatsAppCredentials(bot);
     if (!credentials.phoneNumberId || !credentials.accessToken) {
       return {
