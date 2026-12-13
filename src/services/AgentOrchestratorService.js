@@ -439,17 +439,25 @@ class AgentOrchestratorService {
         role: 'assistant',
         content: reply,
         action,
-        metadata: actionData
+        metadata: actionData,
+        interactiveOptions
       });
       BotRepository.incrementMetric(botId, 'totalMessages').catch(() => {});
     } catch (saveErr) {
       console.warn('[Orchestrator] Advertencia: No se pudo registrar respuesta en DynamoDB:', saveErr.message);
     }
 
-    // 6. Seguimiento automático (carrito/cita abandonada en X horas y recompra en Y días)
+    // 6. Seguimiento automático (carrito/cita abandonada en horario óptimo y recompra en Y días)
     if (channel === 'whatsapp' && (bot.followUpConfig?.abandonedEnabled || bot.followUpConfig?.reengagementEnabled)) {
       try {
-        const customerPhone = session?.leadData?.phone || userContact?.phone || '';
+        const customerPhone =
+          session?.leadData?.phone ||
+          userContact?.phone ||
+          userContact?.rawIdentifier ||
+          userContact?.userId ||
+          session?.metadata?.userContact?.rawIdentifier ||
+          session?.metadata?.userContact?.userId ||
+          '';
         const customerName = session?.leadData?.name || userContact?.name || '';
         const contextSummary =
           actionData?.appointment?.serviceName ||

@@ -596,12 +596,20 @@ class BotRecordRepository {
   // =====================================================
   // AUTOMATED FOLLOW-UPS (ABANDONED 12H & RE-ENGAGEMENT 30D)
   // =====================================================
+  static normalizeRecipient(recipient) {
+    const raw = String(recipient || '').trim();
+    if (!raw) return '';
+    // Soportar user_id / BSUID de Meta (ej: "CO.1624352202273167") tal cual
+    if (raw.includes('.')) return raw;
+    return raw.replace(/\D/g, '');
+  }
+
   static followUpPk(botId) {
     return `BOT#${botId}#FOLLOWUP`;
   }
 
   static followUpSk(followUpType, customerPhone) {
-    const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
+    const cleanPhone = this.normalizeRecipient(customerPhone);
     return `${String(followUpType || 'ABANDONED').toUpperCase()}#${cleanPhone}`;
   }
 
@@ -609,7 +617,7 @@ class BotRecordRepository {
    * Programa o actualiza un seguimiento automático (sobrescribe el pendiente del mismo tipo/teléfono sin duplicados).
    */
   static async upsertFollowUp(botId, payload) {
-    const cleanPhone = String(payload.customerPhone || '').replace(/\D/g, '');
+    const cleanPhone = this.normalizeRecipient(payload.customerPhone);
     if (!cleanPhone || !payload.dueAt) return null;
 
     const now = nowColombiaISO();
@@ -655,7 +663,7 @@ class BotRecordRepository {
    * Cancela un seguimiento pendiente (ej. cuando el cliente ya confirmó su cita o pedido).
    */
   static async cancelFollowUp(botId, followUpType, customerPhone) {
-    const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
+    const cleanPhone = this.normalizeRecipient(customerPhone);
     if (!cleanPhone) return false;
 
     await dynamoDB.send(

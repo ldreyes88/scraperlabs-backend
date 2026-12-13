@@ -65,7 +65,8 @@ class ChatSessionRepository {
         content: message.content,
         timestamp: message.timestamp || now,
         action: message.action || null,
-        metadata: message.metadata || null
+        metadata: message.metadata || null,
+        ...(message.interactiveOptions ? { interactiveOptions: message.interactiveOptions } : {})
       };
 
       // Si se especifica un límite de retención y la sesión supera el umbral,

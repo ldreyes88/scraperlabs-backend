@@ -97,7 +97,7 @@ class FollowUpService {
     contextSummary = ''
   }) {
     if (channel !== 'whatsapp' || !bot?.botId) return null;
-    const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
+    const cleanPhone = BotRecordRepository.normalizeRecipient(customerPhone);
     if (!cleanPhone) return null;
 
     const cfg = this.getFollowUpConfig(bot);
@@ -269,7 +269,8 @@ class FollowUpService {
               await ChatSessionRepository.addMessage(item.sessionId, {
                 role: 'assistant',
                 content: text,
-                action: 'FOLLOWUP_ABANDONED_SENT'
+                action: 'FOLLOWUP_ABANDONED_SENT',
+                interactiveOptions
               }).catch(() => {});
             }
             await BotRecordRepository.markFollowUpDone(item.botId, item.sk, 'sent');
