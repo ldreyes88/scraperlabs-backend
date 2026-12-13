@@ -10,6 +10,63 @@ const { calculateHomologyScore } = require('../utils/HomologyMatcher');
 const { nowColombiaISO } = require('../utils/time');
 const { searchVtexProducts } = require('../utils/vtex');
 
+const HUNTER_CACHE_TTL_MS = Number(process.env.HUNTER_CACHE_TTL_MS || 15 * 60 * 1000);
+const HUNTER_CACHE_MAX_ENTRIES = Number(process.env.HUNTER_CACHE_MAX_ENTRIES || 300);
+
+const liveHunterProcessCache = new Map();
+const liveHunterProcessInFlight = new Map();
+const hunterResultCache = new Map();
+const hunterResultInFlight = new Map();
+
+function normalizeTextKey(val) {
+  return String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function buildHunterCacheKey(inputData = {}, extra = {}) {
+  const rawQuery = extra.searchTerms || inputData?.query || inputData?.name || inputData?.product_family_name || '';
+  const rawMarkets = extra.targetMarkets || inputData?.marketplaces || ['exito', 'alkosto', 'mercadolibre'];
+  const markets = (Array.isArray(rawMarkets) ? rawMarkets : String(rawMarkets).split(','))
+    .map(m => String(m || '').trim().toLowerCase().replace(/[^a-z]/g, ''))
+    .filter(Boolean)
+    .sort();
+
+  return JSON.stringify({
+    q: normalizeTextKey(rawQuery),
+    m: markets,
+    d: Boolean(extra.isDiscoveryMode ?? inputData?.discoveryMode),
+    l: Number(extra.limitPerMarket || 0),
+    p: Number(inputData?.price || inputData?.currentPrice || 0) || 0,
+    b: normalizeTextKey(inputData?.brand),
+    c: normalizeTextKey(inputData?.category),
+    mod: normalizeTextKey(inputData?.model || inputData?.modelName),
+    cid: normalizeTextKey(extra.clientId)
+  });
+}
+
+function getValidCache(map, key) {
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    map.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function setBoundedCache(map, key, payload, ttlMs = HUNTER_CACHE_TTL_MS) {
+  const now = Date.now();
+  if (map.size >= HUNTER_CACHE_MAX_ENTRIES) {
+    for (const [k, v] of map.entries()) {
+      if (v.expiresAt <= now) map.delete(k);
+    }
+    if (map.size >= HUNTER_CACHE_MAX_ENTRIES) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey !== undefined) map.delete(oldestKey);
+    }
+  }
+  map.set(key, { ...payload, expiresAt: now + ttlMs });
+}
+
 class PipelineService {
   /**
    * Iniciar la ejecución de un pipeline
@@ -18,6 +75,64 @@ class PipelineService {
    * @param {Object} options - { isSync: boolean }
    */
   async start(pipelineId, inputData = {}, options = {}) {
+    const {
+      isSync = false,
+      trigger = 'manual',
+      userId = null,
+      userEmail = null,
+      clientId = null
+    } = options;
+
+    const shouldCacheLiveHunter =
+      pipelineId === 'live-search-hunter' &&
+      !inputData?.bypassCache &&
+      !inputData?.forceRefresh &&
+      HUNTER_CACHE_TTL_MS > 0;
+
+    if (shouldCacheLiveHunter) {
+      const cacheKey = buildHunterCacheKey(inputData, { clientId });
+      const cached = getValidCache(liveHunterProcessCache, cacheKey);
+      if (cached?.processId) {
+        console.log(`[PipelineService] ⚡ Cache HIT para live-search-hunter ("${inputData?.query || inputData?.name || ''}") -> processId: ${cached.processId}`);
+        return cached.processId;
+      }
+
+      const existingInFlight = liveHunterProcessInFlight.get(cacheKey);
+      if (existingInFlight) {
+        console.log(`[PipelineService] ⏳ Dedup in-flight para live-search-hunter ("${inputData?.query || inputData?.name || ''}")`);
+        return existingInFlight;
+      }
+
+      const runPromise = (async () => {
+        const processId = await this._startUncached(pipelineId, inputData, {
+          isSync,
+          trigger,
+          userId,
+          userEmail,
+          clientId
+        });
+        setBoundedCache(liveHunterProcessCache, cacheKey, { processId });
+        return processId;
+      })();
+
+      liveHunterProcessInFlight.set(cacheKey, runPromise);
+      try {
+        return await runPromise;
+      } finally {
+        liveHunterProcessInFlight.delete(cacheKey);
+      }
+    }
+
+    return this._startUncached(pipelineId, inputData, {
+      isSync,
+      trigger,
+      userId,
+      userEmail,
+      clientId
+    });
+  }
+
+  async _startUncached(pipelineId, inputData = {}, options = {}) {
     const {
       isSync = false,
       trigger = 'manual',
@@ -885,6 +1000,41 @@ class PipelineService {
 
     console.log(`[Hunter] Iniciando búsqueda multi-sitio en paralelo para: "${searchTerms}" (Original: "${query}")`, targetMarkets);
 
+    const shouldCacheHunter =
+      !state.input?.bypassCache &&
+      !state.input?.forceRefresh &&
+      HUNTER_CACHE_TTL_MS > 0;
+
+    const hunterCacheKey = shouldCacheHunter
+      ? buildHunterCacheKey(state.input, {
+          searchTerms,
+          targetMarkets,
+          isDiscoveryMode,
+          limitPerMarket
+        })
+      : null;
+
+    if (hunterCacheKey) {
+      const cachedHunter = getValidCache(hunterResultCache, hunterCacheKey);
+      if (cachedHunter?.data) {
+        console.log(`[Hunter] ⚡ Cache HIT para "${searchTerms}" (${targetMarkets.join(', ')})`);
+        const cloned = { ...cachedHunter.data, fromCache: true };
+        state.output = cloned;
+        return cloned;
+      }
+
+      const inFlightHunter = hunterResultInFlight.get(hunterCacheKey);
+      if (inFlightHunter) {
+        console.log(`[Hunter] ⏳ Dedup in-flight para "${searchTerms}" (${targetMarkets.join(', ')})`);
+        const sharedResult = await inFlightHunter;
+        const cloned = { ...sharedResult, fromCache: true };
+        state.output = cloned;
+        return cloned;
+      }
+    }
+
+    const executeHunterWork = async () => {
+
     const MARKETPLACE_CONFIGS = {
       'alkosto': {
         domainId: 'alkosto.com',
@@ -1307,8 +1457,25 @@ class PipelineService {
       discoverySummary
     };
 
-    state.output = outputResult;
     return outputResult;
+    };
+
+    if (!hunterCacheKey) {
+      const outputResult = await executeHunterWork();
+      state.output = outputResult;
+      return outputResult;
+    }
+
+    const workPromise = executeHunterWork();
+    hunterResultInFlight.set(hunterCacheKey, workPromise);
+    try {
+      const outputResult = await workPromise;
+      setBoundedCache(hunterResultCache, hunterCacheKey, { data: outputResult });
+      state.output = outputResult;
+      return outputResult;
+    } finally {
+      hunterResultInFlight.delete(hunterCacheKey);
+    }
   }
 
   /**
