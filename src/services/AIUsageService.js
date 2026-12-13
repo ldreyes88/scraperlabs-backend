@@ -1,7 +1,7 @@
 // src/services/AIUsageService.js
 const { dynamoDB, TABLES } = require('../config/database');
 const { GetCommand, UpdateCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
-const { nowColombiaISO, toColombiaDateKey } = require('../utils/time');
+const { nowColombiaISO, dayKeyColombia } = require('../utils/time');
 const ClientRepository = require('../repositories/ClientRepository');
 const UserRepository = require('../repositories/UserRepository');
 const BotRepository = require('../repositories/BotRepository');
@@ -217,7 +217,7 @@ function listDaysBetween(fromDay, toDay) {
   const start = new Date(`${fromDay}T00:00:00Z`);
   const end = new Date(`${toDay}T00:00:00Z`);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
-    return [toColombiaDateKey()];
+    return [dayKeyColombia()];
   }
   const cursor = new Date(start);
   let guard = 0;
@@ -306,7 +306,7 @@ class AIUsageService {
       const cTokens = Math.max(0, Math.round(Number(candidatesTokens) || 0));
       const tTokens = Math.max(pTokens + cTokens, Math.round(Number(totalTokens) || 0));
 
-      const aggDay = toColombiaDateKey();
+      const aggDay = dayKeyColombia();
       const now = nowColombiaISO();
       const cleanClient = String(clientId || 'scraperlabs').trim() || 'scraperlabs';
       const cleanUserId = String(userId || 'system').trim() || 'system';
@@ -521,7 +521,7 @@ class AIUsageService {
     tenant = null,
     forceRefresh = false
   } = {}) {
-    const today = toColombiaDateKey();
+    const today = dayKeyColombia();
     const toDay = isValidDay(to) ? to : today;
     const fromDay = isValidDay(from) ? from : shiftDays(toDay, -29);
     const days = listDaysBetween(fromDay, toDay);
