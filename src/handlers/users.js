@@ -488,6 +488,13 @@ const generateApiKey = async (req, res) => {
     });
   } catch (error) {
     console.error('Error generando API key:', error);
+
+    if (error.statusCode === 403) {
+      return res.status(403).json({
+        error: 'Forbidden',
+        message: error.message
+      });
+    }
     
     res.status(500).json({ 
       error: 'InternalServerError',

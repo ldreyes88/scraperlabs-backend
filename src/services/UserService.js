@@ -98,6 +98,12 @@ class UserService {
    */
   async generateApiKey(userId) {
     const user = await this.getUserById(userId);
+
+    if (!['admin', 'api_user'].includes(user.role)) {
+      const error = new Error('Solo los usuarios con rol admin o api_user pueden generar API Keys');
+      error.statusCode = 403;
+      throw error;
+    }
     
     // Generar API key única
     const apiKey = this.generateSecureApiKey();
