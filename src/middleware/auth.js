@@ -1,5 +1,14 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const jwksClient = require('jwks-rsa');
+
+function safeEqual(a, b) {
+  if (!a || !b || typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 // Cliente JWKS para verificar tokens de Cognito
 const client = jwksClient({
@@ -130,7 +139,7 @@ const verifyApiKey = async (req, res, next) => {
       });
     }
 
-    console.log(`🔍 Verificando API Key: ${apiKey.substring(0, 8)}...`);
+    console.log(`🔍 Verificando API Key (***${apiKey.slice(-4)})`);
 
     // Importar el repositorio de usuarios
     const UserRepository = require('../repositories/UserRepository');
@@ -140,7 +149,7 @@ const verifyApiKey = async (req, res, next) => {
     const user = await userRepo.getUserByApiKey(apiKey);
 
     if (!user || !user.isActive) {
-      console.warn(`❌ API key inválida o usuario inactivo para la llave: ${apiKey.substring(0, 8)}...`);
+      console.warn(`❌ API key inválida o usuario inactivo (***${apiKey.slice(-4)})`);
       return res.status(401).json({ 
         error: 'Unauthorized',
         message: 'API key inválida o usuario inactivo' 
@@ -181,8 +190,7 @@ const verifyAuth = async (req, res, next) => {
 
   console.log('🛡️ Headers recibidos en verifyAuth:', { 
     hasAuth: !!authHeader, 
-    hasApiKey: !!apiKey,
-    apiKeyPrefix: apiKey ? apiKey.substring(0, 10) : 'null'
+    hasApiKey: !!apiKey
   });
 
   // Priorizar JWT si está presente
@@ -194,8 +202,8 @@ const verifyAuth = async (req, res, next) => {
   if (apiKey) {
     // Si coincide con las llaves de sistema configuradas en el entorno
     if (
-      (process.env.SCRAPERLAB_API_KEY && apiKey === process.env.SCRAPERLAB_API_KEY) ||
-      (process.env.OFERTY_INTERNAL_API_KEY && apiKey === process.env.OFERTY_INTERNAL_API_KEY)
+      safeEqual(apiKey, process.env.SCRAPERLAB_API_KEY) ||
+      safeEqual(apiKey, process.env.OFERTY_INTERNAL_API_KEY)
     ) {
       req.user = {
         userId: 'system-agent',
