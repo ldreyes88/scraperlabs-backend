@@ -20,6 +20,8 @@ const PENDING_INTENTS = new Set([
   'APPOINTMENT'
 ]);
 
+const DISMISS_FOLLOWUP_REGEX = /\b(m[aá]s tarde|no gracias|luego te escribo|despu[eé]s te escribo|ya compr[eé]|ya lo consegu[ií]|no me interesa|stop|no quiero)\b/i;
+
 class FollowUpService {
   static getFollowUpConfig(bot) {
     const cfg = bot?.followUpConfig || {};
@@ -94,11 +96,18 @@ class FollowUpService {
     customerName = '',
     intent,
     action,
-    contextSummary = ''
+    contextSummary = '',
+    lastUserMessage = ''
   }) {
     if (channel !== 'whatsapp' || !bot?.botId) return null;
     const cleanPhone = BotRecordRepository.normalizeRecipient(customerPhone);
     if (!cleanPhone) return null;
+
+    // 0. Si el cliente indica explícitamente que no desea continuar o prefiere luego -> cancelar ABANDONED
+    if (lastUserMessage && DISMISS_FOLLOWUP_REGEX.test(String(lastUserMessage))) {
+      await BotRecordRepository.cancelFollowUp(bot.botId, 'ABANDONED', cleanPhone).catch(() => {});
+      return null;
+    }
 
     const cfg = this.getFollowUpConfig(bot);
     if (!cfg.abandonedEnabled && !cfg.reengagementEnabled) return null;

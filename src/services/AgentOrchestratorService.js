@@ -476,7 +476,8 @@ class AgentOrchestratorService {
           customerName,
           intent: triageResult.intent,
           action,
-          contextSummary
+          contextSummary,
+          lastUserMessage: message
         });
       } catch (fuErr) {
         console.warn('[Orchestrator] Advertencia registrando follow-up automático:', fuErr.message);

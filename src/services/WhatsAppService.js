@@ -397,7 +397,26 @@ class WhatsAppService {
     if (messageObj.type === 'text') {
       userText = messageObj.text?.body || '';
     } else if (messageObj.type === 'interactive') {
-      userText = messageObj.interactive?.button_reply?.title || messageObj.interactive?.list_reply?.title || '';
+      const replyObj = messageObj.interactive?.button_reply || messageObj.interactive?.list_reply || {};
+      const replyId = String(replyObj.id || '').trim();
+      const replyTitle = String(replyObj.title || '').trim();
+
+      if (replyId.startsWith('prod_')) {
+        const sku = replyId.slice(5);
+        userText = `Quiero apartar ${replyTitle || 'este producto'} (Código ${sku})`;
+      } else if (replyId === 'fu_domicilio' || replyId === 'del_domicilio') {
+        userText = 'Quiero continuar con envío a domicilio';
+      } else if (replyId === 'fu_retiro' || replyId === 'del_retiro') {
+        userText = 'Quiero continuar con retiro en almacén';
+      } else if (replyId === 'fu_dismiss') {
+        userText = 'Gracias, luego te escribo';
+      } else if (replyId === 'fu_continue_appt') {
+        userText = 'Sí, quiero continuar con mi cita';
+      } else if (replyId === 'fu_continue') {
+        userText = 'Sí, quiero continuar con mi solicitud';
+      } else {
+        userText = replyTitle;
+      }
     } else {
       console.log(`[WhatsAppService] Tipo de mensaje no soportado actualmente: ${messageObj.type}`);
       return { ignored: true, reason: `Tipo ${messageObj.type} no soportado` };

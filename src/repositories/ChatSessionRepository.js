@@ -66,6 +66,8 @@ class ChatSessionRepository {
         timestamp: message.timestamp || now,
         action: message.action || null,
         metadata: message.metadata || null,
+        ...(message.senderType ? { senderType: message.senderType } : {}),
+        ...(message.agentName ? { agentName: message.agentName } : {}),
         ...(message.interactiveOptions ? { interactiveOptions: message.interactiveOptions } : {})
       };
 
