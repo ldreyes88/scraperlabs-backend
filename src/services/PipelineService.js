@@ -998,14 +998,16 @@ class PipelineService {
       }
     }
 
-    // Si el producto tiene color en specs y no está en el query, incluirlo en los términos de búsqueda
-    const colorSpec = state.input?.color || specs.color || specs.Color || '';
+    // Si el producto tiene color en specs/variantSpecs y no está en el query, incluirlo en los términos de búsqueda
+    const variantSpecs = state.input?.variantSpecs || {};
+    const colorSpec = state.input?.color || variantSpecs.color || specs.color || specs.Color || '';
     if (colorSpec && !new RegExp(`\\b${String(colorSpec).trim().split(/\s+/)[0]}\\b`, 'i').test(searchTerms)) {
       searchTerms = `${searchTerms} ${String(colorSpec).trim()}`;
     }
 
-    // Evaluar al menos 6 candidatos por tienda cuando hay filtro de color para no perder variantes
-    const effectiveLimit = colorSpec ? Math.max(limitPerMarket, 6) : limitPerMarket;
+    // Evaluar al menos 6 candidatos por tienda cuando hay variantes definidas para no perder la variante exacta
+    const hasVariants = Boolean(colorSpec) || Object.keys(variantSpecs).length > 0;
+    const effectiveLimit = hasVariants ? Math.max(limitPerMarket, 6) : limitPerMarket;
 
     console.log(`[Hunter] Iniciando búsqueda multi-sitio en paralelo para: "${searchTerms}" (Original: "${query}")`, targetMarkets);
 
@@ -1135,8 +1137,10 @@ class PipelineService {
       category: state.input?.category || '',
       model: state.input?.model || state.input?.modelName || '',
       color: colorSpec || '',
-      ram: state.input?.ram || specs.ram || specs.memoria_ram || specs.RAM || '',
-      storage: state.input?.storage || specs.storage || specs.almacenamiento || specs.capacidad || ''
+      ram: state.input?.ram || variantSpecs.ram || specs.ram || specs.memoria_ram || specs.RAM || '',
+      storage: state.input?.storage || variantSpecs.storage || specs.storage || specs.almacenamiento || specs.capacidad || '',
+      variantSpecs,
+      variantType: Array.isArray(state.input?.variantType) ? state.input.variantType : []
     };
 
     // Scraping en paralelo para todos los comercios seleccionados

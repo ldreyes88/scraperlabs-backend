@@ -145,6 +145,206 @@ function areTokensEquivalent(t1 = '', t2 = '') {
 }
 
 /**
+ * Extrae la familia/nivel de procesador normalizado de un texto (Intel Core, Ryzen, Apple M, Celeron, etc.)
+ */
+function extractProcessor(text = '') {
+  const norm = cleanString(text);
+  if (!norm) return null;
+
+  // Intel Core Ultra 5/7/9
+  const ultra = norm.match(/\bcore\s+ultra\s+([3579])\b/);
+  if (ultra) return `intel_ultra_${ultra[1]}`;
+
+  // Intel Core i3/i5/i7/i9 o Core 3/5/7/9
+  const coreI = norm.match(/\b(?:intel\s+)?core\s+i?([3579])\b/) || norm.match(/\bi([3579])\b/);
+  if (coreI) return `intel_core_${coreI[1]}`;
+
+  // AMD Ryzen 3/5/7/9
+  const ryzen = norm.match(/\bryzen\s+([3579])\b/);
+  if (ryzen) return `amd_ryzen_${ryzen[1]}`;
+
+  // Apple Silicon M1/M2/M3/M4/M5 (+ pro/max/ultra)
+  const appleM = norm.match(/\b(m[1-5])(?:\s+(pro|max|ultra))?\b/);
+  if (appleM) return `apple_${appleM[1]}${appleM[2] ? `_${appleM[2]}` : ''}`;
+
+  // Celeron / Pentium / Athlon
+  const other = norm.match(/\b(celeron|pentium|athlon)\b/);
+  if (other) return other[1];
+
+  return null;
+}
+
+/**
+ * Valida estrictamente cada variante declarada en base.variantSpecs contra el candidato.
+ * Si el candidato declara explícitamente un valor distinto para esa variante, lo descarta (score 0).
+ */
+function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {}, candColors = []) {
+  if (!variantSpecs || typeof variantSpecs !== 'object') {
+    return { valid: true, bonus: 0, matchedReasons: [] };
+  }
+
+  let bonus = 0;
+  const matchedReasons = [];
+
+  // Pares mutuamente excluyentes para variantes comunes (edición, conectividad, panel)
+  const OPPOSING_GROUPS = [
+    ['digital', 'disco', 'fisica', 'lector'],
+    ['oled', 'amoled', 'qled', 'miniled', 'ips', 'lcd'],
+    ['wifi', 'cellular', 'lte']
+  ];
+
+  for (const [rawKey, rawVal] of Object.entries(variantSpecs)) {
+    if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') continue;
+
+    const key = cleanString(rawKey);
+    const valStr = String(rawVal);
+    const valNorm = cleanString(valStr);
+
+    // 1. Color
+    if (key.includes('color')) {
+      const vColors = extractColors(valStr);
+      if (vColors.length > 0 && candColors.length > 0) {
+        if (!vColors.some(c => candColors.includes(c))) {
+          return {
+            valid: false,
+            reason: `Descartado: variante [${rawKey}] no coincide (base=${vColors.join('/')} vs cand=${candColors.join('/')})`
+          };
+        }
+        matchedReasons.push(`Variante [${rawKey}] confirmada: ${valStr}`);
+      }
+      continue;
+    }
+
+    // 2. Almacenamiento
+    if (/(storage|almacenamiento|ssd|disco)/.test(key)) {
+      const sMatch = valNorm.match(/(\d+)\s*(gb|tb)\b/);
+      if (sMatch && candAttrs.storage) {
+        const expected = `${sMatch[1]}${sMatch[2]}`;
+        if (candAttrs.storage !== expected) {
+          return {
+            valid: false,
+            reason: `Descartado: variante [${rawKey}] no coincide (base=${expected} vs cand=${candAttrs.storage})`
+          };
+        }
+        matchedReasons.push(`Variante [${rawKey}] confirmada: ${expected}`);
+      }
+      continue;
+    }
+
+    // 3. RAM
+    if (/\bram\b|memoria/.test(key)) {
+      const rMatch = valNorm.match(/(\d+)\s*gb\b/);
+      if (rMatch && candAttrs.ram) {
+        const expected = `${rMatch[1]}gb`;
+        if (candAttrs.ram !== expected) {
+          return {
+            valid: false,
+            reason: `Descartado: variante [${rawKey}] no coincide (base=${expected} vs cand=${candAttrs.ram})`
+          };
+        }
+        matchedReasons.push(`Variante [${rawKey}] confirmada: ${expected}`);
+      }
+      continue;
+    }
+
+    // 4. Pantalla / Pulgadas
+    if (/(pantalla|pulgada|tamano)/.test(key)) {
+      const inchMatch = valNorm.match(/(\d+(?:\.\d+)?)\s*(?:pulgadas|pulgada|pulg)\b/) || valNorm.match(/^(\d+(?:\.\d+)?)$/);
+      const candInch = candAttrs.inches || (candNorm.match(/(\d+(?:\.\d+)?)\s*(?:pulgadas|pulgada|pulg)\b/)?.[1]);
+      if (inchMatch && candInch) {
+        const expNum = Math.round(Number(inchMatch[1]));
+        const candNum = Math.round(Number(candInch));
+        if (expNum !== candNum) {
+          return {
+            valid: false,
+            reason: `Descartado: variante [${rawKey}] no coincide (base=${inchMatch[1]}" vs cand=${candInch}")`
+          };
+        }
+        bonus += 5;
+        matchedReasons.push(`Variante [${rawKey}] confirmada: ${inchMatch[1]}"`);
+      }
+      continue;
+    }
+
+    // 5. Procesador / CPU / Chip
+    if (/(procesador|cpu|chip)/.test(key)) {
+      const baseProc = extractProcessor(valStr);
+      const candProc = extractProcessor(candNorm);
+      if (baseProc && candProc) {
+        if (baseProc !== candProc) {
+          return {
+            valid: false,
+            reason: `Descartado: variante [${rawKey}] no coincide (base=${baseProc} vs cand=${candProc})`
+          };
+        }
+        bonus += 10;
+        matchedReasons.push(`Variante [${rawKey}] confirmada: ${valStr}`);
+      }
+      continue;
+    }
+
+    // 6. Capacidad en Kilos / Litros / Watts / Hz
+    const unitMatch = valNorm.match(/(\d+)\s*(kilos|kilo|kg|litros|litro|lts|lt|l|watts|watt|w|hz)\b/);
+    if (unitMatch) {
+      const expVal = unitMatch[1];
+      const rawUnit = unitMatch[2];
+      const unitGroup = /^(kilos|kilo|kg)$/.test(rawUnit)
+        ? '(kilos|kilo|kg)'
+        : /^(litros|litro|lts|lt|l)$/.test(rawUnit)
+        ? '(litros|litro|lts|lt|l)'
+        : /^(watts|watt|w)$/.test(rawUnit)
+        ? '(watts|watt|w)'
+        : 'hz';
+      const candUnitMatch = candNorm.match(new RegExp(`\\b(\\d+)\\s*${unitGroup}\\b`));
+      if (candUnitMatch && candUnitMatch[1] !== expVal) {
+        return {
+          valid: false,
+          reason: `Descartado: variante [${rawKey}] no coincide (base=${expVal}${rawUnit} vs cand=${candUnitMatch[1]}${candUnitMatch[2] || rawUnit})`
+        };
+      }
+      if (candUnitMatch && candUnitMatch[1] === expVal) {
+        bonus += 5;
+        matchedReasons.push(`Variante [${rawKey}] confirmada: ${valStr}`);
+      }
+      continue;
+    }
+
+    // 7. Variantes categóricas genéricas (ej. Edición Digital vs Disco, Talla, Panel, Conectividad)
+    for (const group of OPPOSING_GROUPS) {
+      const baseInGroup = group.filter(t => new RegExp(`\\b${t}\\b`, 'i').test(valNorm));
+      const candInGroup = group.filter(t => new RegExp(`\\b${t}\\b`, 'i').test(candNorm));
+      if (baseInGroup.length > 0 && candInGroup.length > 0 && !baseInGroup.some(t => candInGroup.includes(t))) {
+        return {
+          valid: false,
+          reason: `Descartado: variante [${rawKey}] no coincide (base=${baseInGroup.join('/')} vs cand=${candInGroup.join('/')})`
+        };
+      }
+    }
+
+    // Tallas explícitas (XS, S, M, L, XL, XXL)
+    if (key.includes('talla') || key.includes('size')) {
+      const sizeMatch = valNorm.match(/\b(xs|s|m|l|xl|xxl|\d{2})\b/);
+      if (sizeMatch) {
+        const allSizes = ['xs', 's', 'm', 'l', 'xl', 'xxl'];
+        const candSize = candNorm.match(/\btalla\s+(xs|s|m|l|xl|xxl|\d{2})\b/);
+        if (candSize && candSize[1] !== sizeMatch[1]) {
+          return {
+            valid: false,
+            reason: `Descartado: variante [${rawKey}] no coincide (base=${sizeMatch[1]} vs cand=${candSize[1]})`
+          };
+        }
+        if (allSizes.includes(sizeMatch[1]) && candSize && candSize[1] === sizeMatch[1]) {
+          bonus += 5;
+          matchedReasons.push(`Variante [${rawKey}] confirmada: ${valStr}`);
+        }
+      }
+    }
+  }
+
+  return { valid: true, bonus: Math.min(bonus, 15), matchedReasons };
+}
+
+/**
  * Calcula un score de 0 a 100 de compatibilidad entre el producto base y el candidato.
  * 
  * @param {Object} base - { name, price, brand, category }
@@ -339,36 +539,63 @@ function calculateHomologyScore(base = {}, candidate = {}) {
     }
   }
 
-  // Capacidad de volumen (Litros)
+  // Capacidad de volumen (Litros) — Match estricto
   if (baseAttrs.volume && candAttrs.volume) {
     if (baseAttrs.volume === candAttrs.volume) {
       score += 25;
       reasons.push(`Volumen idéntico: ${baseAttrs.volume}`);
     } else {
-      score -= 35;
-      reasons.push(`Volumen no coincide: base=${baseAttrs.volume} vs cand=${candAttrs.volume}`);
+      return {
+        score: 0,
+        isMatch: false,
+        reasons: [`Descartado: volumen no coincide (base=${baseAttrs.volume} vs cand=${candAttrs.volume})`]
+      };
     }
   }
 
-  // Pulgadas
+  // Pulgadas — Match estricto
   if (baseAttrs.inches && candAttrs.inches) {
     if (baseAttrs.inches === candAttrs.inches) {
       score += 25;
       reasons.push(`Pulgadas idénticas: ${baseAttrs.inches}"`);
     } else {
-      score -= 35;
-      reasons.push(`Pulgadas no coinciden: base=${baseAttrs.inches} vs cand=${candAttrs.inches}`);
+      return {
+        score: 0,
+        isMatch: false,
+        reasons: [`Descartado: pulgadas no coinciden (base=${baseAttrs.inches}" vs cand=${candAttrs.inches}")`]
+      };
     }
   }
 
-  // Capacidad de Carga / Kilos (Lavadoras / Secadoras)
+  // Capacidad de Carga / Kilos (Lavadoras / Secadoras) — Match estricto
   if (baseAttrs.weight && candAttrs.weight) {
     if (baseAttrs.weight === candAttrs.weight) {
       score += 25;
       reasons.push(`Capacidad idéntica: ${baseAttrs.weight}`);
     } else {
-      score -= 35;
-      reasons.push(`Capacidad no coincide: base=${baseAttrs.weight} vs cand=${candAttrs.weight}`);
+      return {
+        score: 0,
+        isMatch: false,
+        reasons: [`Descartado: capacidad no coincide (base=${baseAttrs.weight} vs cand=${candAttrs.weight})`]
+      };
+    }
+  }
+
+  // 3.1 VALIDACIÓN ESTRICTA DE VARIANTES DINÁMICAS (variantSpecs: procesador, pantalla, color, edición, talla, etc.)
+  if (base.variantSpecs && typeof base.variantSpecs === 'object' && Object.keys(base.variantSpecs).length > 0) {
+    const dynCheck = validateDynamicVariants(base.variantSpecs, candNorm, candAttrs, candColors);
+    if (!dynCheck.valid) {
+      return {
+        score: 0,
+        isMatch: false,
+        reasons: [dynCheck.reason]
+      };
+    }
+    if (dynCheck.bonus > 0) {
+      score += dynCheck.bonus;
+    }
+    if (dynCheck.matchedReasons.length > 0) {
+      reasons.push(...dynCheck.matchedReasons);
     }
   }
 
