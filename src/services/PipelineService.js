@@ -998,6 +998,15 @@ class PipelineService {
       }
     }
 
+    // Si el producto tiene color en specs y no está en el query, incluirlo en los términos de búsqueda
+    const colorSpec = state.input?.color || specs.color || specs.Color || '';
+    if (colorSpec && !new RegExp(`\\b${String(colorSpec).trim().split(/\s+/)[0]}\\b`, 'i').test(searchTerms)) {
+      searchTerms = `${searchTerms} ${String(colorSpec).trim()}`;
+    }
+
+    // Evaluar al menos 6 candidatos por tienda cuando hay filtro de color para no perder variantes
+    const effectiveLimit = colorSpec ? Math.max(limitPerMarket, 6) : limitPerMarket;
+
     console.log(`[Hunter] Iniciando búsqueda multi-sitio en paralelo para: "${searchTerms}" (Original: "${query}")`, targetMarkets);
 
     const shouldCacheHunter =
@@ -1124,7 +1133,8 @@ class PipelineService {
       price: toSafeNumber(state.input?.price || state.input?.currentPrice || 0),
       brand: state.input?.brand || '',
       category: state.input?.category || '',
-      model: state.input?.model || state.input?.modelName || ''
+      model: state.input?.model || state.input?.modelName || '',
+      color: colorSpec || ''
     };
 
     // Scraping en paralelo para todos los comercios seleccionados
@@ -1138,9 +1148,9 @@ class PipelineService {
       // 1. TIENDAS VTEX COLOMBIA (Éxito, Jumbo, Metro, Olímpica, Panamericana — API directa < 200ms)
       if (marketCfg?.vtex) {
         try {
-          const items = await searchVtexProducts(marketCfg.domainId, searchTerms, limitPerMarket);
+          const items = await searchVtexProducts(marketCfg.domainId, searchTerms, effectiveLimit);
           if (items.length > 0) {
-            candidates = items.slice(0, limitPerMarket).map((item, idx) => ({
+            candidates = items.slice(0, effectiveLimit).map((item, idx) => ({
               marketplace: marketCfg.name,
               marketplaceName: marketCfg.name,
               store: marketCfg.name,
@@ -1184,13 +1194,13 @@ class PipelineService {
               'X-Algolia-Application-Id': appId,
               'X-Algolia-API-Key': apiKey
             },
-            body: JSON.stringify({ query: searchTerms, hitsPerPage: limitPerMarket })
+            body: JSON.stringify({ query: searchTerms, hitsPerPage: effectiveLimit })
           });
 
           if (res.ok) {
             const data = await res.json();
             if (Array.isArray(data.hits) && data.hits.length > 0) {
-              candidates = data.hits.slice(0, limitPerMarket).map((hit, idx) => {
+              candidates = data.hits.slice(0, effectiveLimit).map((hit, idx) => {
                 const price = toSafeNumber(hit.lowestprice_double || hit.discountprice_double || hit.pricevalue_cop_double, 0);
                 const origPrice = toSafeNumber(hit.baseprice_cop_string || hit.pricevalue_cop_double, price);
                 const discount = toSafeNumber(hit.percentagediscount_string, (origPrice > price && origPrice > 0 ? Math.round(((origPrice - price) / origPrice) * 100) : 0));

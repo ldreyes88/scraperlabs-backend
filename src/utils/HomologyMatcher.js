@@ -11,6 +11,38 @@ const ACCESSORY_KEYWORDS = [
   'motor', 'tubo', 'manguera', 'resistencia', 'termostato', 'valvula', 'empaque'
 ];
 
+// Familias canónicas de colores (español + equivalentes comerciales/inglés)
+const COLOR_FAMILIES = [
+  { canonical: 'negro', terms: ['negro', 'negra', 'black', 'obsidiana', 'obsidian', 'medianoche', 'midnight', 'grafito', 'graphite', 'onix', 'onyx', 'carbon'] },
+  { canonical: 'gris', terms: ['gris', 'gray', 'grey', 'plata', 'plateado', 'plateada', 'silver', 'plomo', 'acero', 'inox', 'inoxidable'] },
+  { canonical: 'blanco', terms: ['blanco', 'blanca', 'white', 'estelar', 'starlight', 'crema', 'cream', 'marfil', 'ivory', 'perla', 'pearl'] },
+  { canonical: 'azul', terms: ['azul', 'blue', 'marino', 'navy', 'celeste', 'cian', 'cyan', 'zafiro', 'sapphire', 'cobalto', 'cobalt', 'ultramar', 'ultramarine'] },
+  { canonical: 'morado', terms: ['morado', 'morada', 'violeta', 'violet', 'purpura', 'purple', 'lila', 'lilac', 'lavanda', 'lavender', 'ciruela', 'plum'] },
+  { canonical: 'rojo', terms: ['rojo', 'roja', 'red', 'borgona', 'burgundy', 'vino', 'wine', 'carmesi', 'coral', 'escarlata'] },
+  { canonical: 'verde', terms: ['verde', 'green', 'menta', 'mint', 'oliva', 'olive', 'esmeralda', 'emerald', 'salvia', 'sage', 'jade', 'lima', 'lime', 'turquesa', 'turquoise', 'teal'] },
+  { canonical: 'rosado', terms: ['rosado', 'rosada', 'rosa', 'pink', 'rose', 'fucsia', 'fuchsia', 'salmon'] },
+  { canonical: 'dorado', terms: ['dorado', 'dorada', 'oro', 'gold', 'champagne', 'champan', 'bronce', 'bronze', 'cobre', 'copper', 'arena', 'sand', 'desierto', 'desert', 'beige'] },
+  { canonical: 'amarillo', terms: ['amarillo', 'amarilla', 'yellow', 'ambar', 'amber'] },
+  { canonical: 'naranja', terms: ['naranja', 'anaranjado', 'anaranjada', 'orange', 'durazno', 'peach', 'terracota'] },
+  { canonical: 'cafe', terms: ['cafe', 'marron', 'brown', 'chocolate'] }
+];
+
+/**
+ * Extrae las familias de colores presentes en un texto ya normalizado.
+ */
+function extractColors(text = '') {
+  const norm = cleanString(text);
+  if (!norm) return [];
+  const found = [];
+  for (const family of COLOR_FAMILIES) {
+    const matched = family.terms.some(term => new RegExp(`\\b${term}\\b`, 'i').test(norm));
+    if (matched) {
+      found.push(family.canonical);
+    }
+  }
+  return found;
+}
+
 /**
  * Normaliza cadenas de texto eliminando acentos, caracteres especiales y puntuación.
  */
@@ -197,6 +229,22 @@ function calculateHomologyScore(base = {}, candidate = {}) {
     }
   }
 
+  // 1.4 REGLA DE COLOR (si el producto base especifica color y el candidato también indica color, deben coincidir)
+  const baseColorSource = base.color ? `${baseName} ${base.color}` : baseName;
+  const baseColors = extractColors(baseColorSource);
+  const candColors = extractColors(candName);
+
+  if (baseColors.length > 0 && candColors.length > 0) {
+    const colorMatches = baseColors.some(c => candColors.includes(c));
+    if (!colorMatches) {
+      return {
+        score: 0,
+        isMatch: false,
+        reasons: [`Descartado: color no coincide (base=${baseColors.join('/')} vs cand=${candColors.join('/')})`]
+      };
+    }
+  }
+
   // 2. REGLA DE EXCLUSIÓN POR PRECIO:
   // Si el precio del candidato es menor al 25% o mayor al 350% del producto base (cuando basePrice existe y es razonable > 10.000 COP)
   const basePrice = Number(base.price || base.currentPrice || base.originalPrice || 0);
@@ -306,6 +354,15 @@ function calculateHomologyScore(base = {}, candidate = {}) {
     if (brandClean && (candNorm.includes(brandClean) || candBrand.includes(brandClean))) {
       score += 20;
       reasons.push(`Marca coincidente: ${base.brand}`);
+    }
+  }
+
+  // 4.1 BONO POR COLOR COINCIDENTE
+  if (baseColors.length > 0 && candColors.length > 0) {
+    const matchedColors = baseColors.filter(c => candColors.includes(c));
+    if (matchedColors.length > 0) {
+      score += 15;
+      reasons.push(`Color coincidente: ${matchedColors.join('/')}`);
     }
   }
 
