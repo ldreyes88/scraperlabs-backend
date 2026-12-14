@@ -57,15 +57,42 @@ function cleanString(str = '') {
 }
 
 /**
- * Extrae especificaciones numéricas clave (ej. 173 litros, 128 gb, 55 pulgadas, 4k, etc.)
+ * Extrae especificaciones numéricas clave (ej. 173 litros, 128 gb almacenamiento, 12 gb ram, 55 pulgadas, etc.)
  */
 function extractAttributes(text = '') {
   const norm = cleanString(text);
   const attributes = {};
 
-  // Capacidad de almacenamiento o memoria (GB / TB)
-  const memMatch = norm.match(/(\d+)\s*(gb|tb)\b/);
-  if (memMatch) attributes.storage = `${memMatch[1]}${memMatch[2]}`;
+  // 1. Memoria RAM explícita (ej. "12 gb ram", "ram 12gb", "16gb de ram")
+  const ramBefore = norm.match(/\b(\d+)\s*gb\s*(?:de\s*)?ram\b/);
+  const ramAfter = norm.match(/\bram\s*(?:de\s*)?(\d+)\s*gb\b/);
+  const ramExplicit = ramBefore ? ramBefore[1] : (ramAfter ? ramAfter[1] : null);
+  if (ramExplicit) {
+    attributes.ram = `${ramExplicit}gb`;
+  }
+
+  // 2. Capacidad de almacenamiento (GB / TB), excluyendo explícitamente la porción que corresponde a RAM
+  const normWithoutRam = norm
+    .replace(/\b\d+\s*gb\s*(?:de\s*)?ram\b/g, ' ')
+    .replace(/\bram\s*(?:de\s*)?\d+\s*gb\b/g, ' ');
+
+  const allMemMatches = [...normWithoutRam.matchAll(/\b(\d+)\s*(gb|tb)\b/g)].map(m => ({
+    raw: `${m[1]}${m[2]}`,
+    gbValue: m[2] === 'tb' ? Number(m[1]) * 1024 : Number(m[1])
+  }));
+
+  if (allMemMatches.length > 0) {
+    // Elegimos la mayor capacidad como almacenamiento (evita confundir RAM sin etiqueta con storage)
+    allMemMatches.sort((a, b) => b.gbValue - a.gbValue);
+    attributes.storage = allMemMatches[0].raw;
+    // Si no había RAM explícita y hay un segundo valor típico de RAM menor al storage (<= 64GB y < storage)
+    if (!attributes.ram && allMemMatches.length >= 2) {
+      const candidateRam = allMemMatches[allMemMatches.length - 1];
+      if (candidateRam.gbValue <= 64 && candidateRam.gbValue < allMemMatches[0].gbValue) {
+        attributes.ram = candidateRam.raw;
+      }
+    }
+  }
 
   // Volumen / Capacidad (Litros / Lts / L)
   const volMatch = norm.match(/(\d+)\s*(litros|litro|lts|lt|l)\b/);
@@ -270,18 +297,45 @@ function calculateHomologyScore(base = {}, candidate = {}) {
 
   let score = 0;
 
-  // 3. ATRIBUTOS NUMÉRICOS TÉCNICOS (Volumen, Almacenamiento, Pulgadas)
+  // 3. ATRIBUTOS NUMÉRICOS TÉCNICOS (Volumen, Almacenamiento, RAM, Pulgadas, Kilos)
   const baseAttrs = extractAttributes(baseName);
   const candAttrs = extractAttributes(candName);
 
-  // Almacenamiento (GB/TB)
+  // Completar storage y ram del producto base desde specs explícitos si no estaban en el título
+  if (!baseAttrs.storage && base.storage) {
+    const sMatch = cleanString(base.storage).match(/(\d+)\s*(gb|tb)\b/);
+    if (sMatch) baseAttrs.storage = `${sMatch[1]}${sMatch[2]}`;
+  }
+  if (!baseAttrs.ram && base.ram) {
+    const rMatch = cleanString(base.ram).match(/(\d+)\s*gb\b/);
+    if (rMatch) baseAttrs.ram = `${rMatch[1]}gb`;
+  }
+
+  // Almacenamiento (GB/TB) — Match estricto si ambos especifican almacenamiento
   if (baseAttrs.storage && candAttrs.storage) {
     if (baseAttrs.storage === candAttrs.storage) {
       score += 25;
       reasons.push(`Almacenamiento idéntico: ${baseAttrs.storage}`);
     } else {
-      score -= 40; // Penalización severa por variante de capacidad distinta
-      reasons.push(`Almacenamiento no coincide: base=${baseAttrs.storage} vs cand=${candAttrs.storage}`);
+      return {
+        score: 0,
+        isMatch: false,
+        reasons: [`Descartado: almacenamiento no coincide (base=${baseAttrs.storage} vs cand=${candAttrs.storage})`]
+      };
+    }
+  }
+
+  // Memoria RAM (GB) — Match estricto si ambos especifican RAM
+  if (baseAttrs.ram && candAttrs.ram) {
+    if (baseAttrs.ram === candAttrs.ram) {
+      score += 15;
+      reasons.push(`RAM idéntica: ${baseAttrs.ram}`);
+    } else {
+      return {
+        score: 0,
+        isMatch: false,
+        reasons: [`Descartado: memoria RAM no coincide (base=${baseAttrs.ram} vs cand=${candAttrs.ram})`]
+      };
     }
   }
 

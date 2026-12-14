@@ -1134,7 +1134,9 @@ class PipelineService {
       brand: state.input?.brand || '',
       category: state.input?.category || '',
       model: state.input?.model || state.input?.modelName || '',
-      color: colorSpec || ''
+      color: colorSpec || '',
+      ram: state.input?.ram || specs.ram || specs.memoria_ram || specs.RAM || '',
+      storage: state.input?.storage || specs.storage || specs.almacenamiento || specs.capacidad || ''
     };
 
     // Scraping en paralelo para todos los comercios seleccionados
