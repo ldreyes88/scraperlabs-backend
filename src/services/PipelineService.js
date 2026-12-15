@@ -1526,6 +1526,8 @@ class PipelineService {
             category: prod.category || family?.category || '',
             model: prod.model || '',
             specs: prod.specs || {},
+            variantSpecs: prod.variantSpecs || {},
+            variantType: Array.isArray(prod.variantType) ? prod.variantType : [],
             marketplaces: targetMarkets
           },
           nodes: {}
