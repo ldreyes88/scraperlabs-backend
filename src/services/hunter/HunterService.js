@@ -305,10 +305,13 @@ class HunterService {
 
     console.log(`[Hunter] Iniciando búsqueda multi-sitio en paralelo para: "${searchTerms}" (Original: "${query}")`, targetMarkets);
 
+    const nodeCacheCfg = node.config?.cache || {};
+    const nodeCacheTtlMs = Number(nodeCacheCfg.ttlMs || HUNTER_CACHE_TTL_MS);
     const shouldCacheHunter =
+      nodeCacheCfg.enabled !== false &&
       !state.input?.bypassCache &&
       !state.input?.forceRefresh &&
-      HUNTER_CACHE_TTL_MS > 0;
+      nodeCacheTtlMs > 0;
 
     const hunterCacheKey = shouldCacheHunter
       ? buildHunterCacheKey(state.input, {
@@ -376,8 +379,9 @@ class HunterService {
         let bestCandidate = null;
         let highestScore = -1;
 
+        const homologyOptions = node.config?.homology || {};
         for (const cand of candidates) {
-          const homology = calculateHomologyScore(baseProductInfo, cand);
+          const homology = calculateHomologyScore(baseProductInfo, cand, homologyOptions);
           cand.homologyScore = homology.score;
           cand.isMatch = homology.isMatch;
           cand.homologyReasons = homology.reasons;
@@ -450,7 +454,7 @@ class HunterService {
     hunterResultInFlight.set(hunterCacheKey, workPromise);
     try {
       const outputResult = await workPromise;
-      setBoundedCache(hunterResultCache, hunterCacheKey, { data: outputResult });
+      setBoundedCache(hunterResultCache, hunterCacheKey, { data: outputResult }, nodeCacheTtlMs);
       state.output = outputResult;
       return outputResult;
     } finally {

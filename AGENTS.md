@@ -3,10 +3,17 @@
 - Node.js >= 22 (ES6+), Express / AWS Lambda.
 - Flujo en Capas:
   - `src/handlers/`: Controladores HTTP, validación y respuestas estándar (`src/utils/response.js`).
-  - `src/services/`: Lógica de negocio y orquestación de scraping.
+  - `src/services/`: Lógica de negocio y orquestación modular:
+    - `PipelineService.js`: Orquestador puro del grafo de nodos (~300 líneas; sin lógica de negocio ni `if (pipelineId === ...)`).
+    - `src/services/pipeline/`: `TemplateEngine.js`, `PipelineCache.js`, `NodeRegistry.js` y handlers aislados en `nodes/` (`aiPromptNode`, `apiRequestNode`, `conditionNode`, `scrapeNode`, `basicNodes`).
+    - `src/services/hunter/`: `HunterService.js` y `MarketplaceConfigResolver.js` (resuelve tiendas y conectores `algolia`/`vtex`/`homecenter`/`scraper` desde `DomainConfigService` en DynamoDB).
   - `src/repositories/`: Operaciones con DynamoDB.
   - `src/strategies/`: Patrón Strategy para proveedores (`ScraperAPIStrategy`, `OxylabsStrategy`) y dominios (`BaseDomainStrategy`, `Falabella`, `Exito`, `MercadoLibre`).
   - `src/middleware/`: Manejo global (`errorHandler.js`), CORS.
-  - `src/utils/`: Helpers reutilizables (`response.js`, `time.js`).
+  - `src/utils/`: Helpers reutilizables (`HomologyMatcher.js`, `vtex.js`, `response.js`, `time.js`).
+- **Principios de Arquitectura Declarativa (Pipelines, Bots & Hunter):**
+  - Las especificidades de cada tienda, bot o pipeline (`hunterConnector`, `searchUrlTemplate`, `cache`, `homology`, `limitPerMarket`, prompts) deben configurarse en DynamoDB (`Domains`, `Pipelines`, `Nodes`, `Bots`), **nunca hardcodearse en el motor**.
+  - Para agregar un nuevo tipo de nodo, crear su handler en `src/services/pipeline/nodes/` y registrarlo en `NodeRegistry.js` sin engrosar `PipelineService.js`.
+  - Mantener unificados todos los flujos de Hunter (`product-hunter`, `catalog-hunter-first`, `catalog-gemini-first`, `live-search-hunter`) sobre `HunterService` + `HomologyMatcher`.
 - Calidad: Sintaxis válida y sin errores. Mantener actualizados `scraperlabs-backend-structure.txt` y `scraperlabs-backend-arquitecture.txt`.
 - Despliegues & Git: Los agentes están autorizados a realizar `commit` y `push` directo a la rama productiva (`master`) tras verificar sintaxis y validaciones correspondientes. **NUNCA desplegar directamente a AWS** (prohibido correr `serverless deploy`, `sls deploy` o comandos de despliegue directo a AWS); todo despliegue a producción debe pasar exclusivamente por `git commit` + `git push` para que GitHub Actions se encargue.

@@ -43,23 +43,27 @@ class PipelineService {
       clientId = null
     } = options;
 
-    const shouldCacheLiveHunter =
-      pipelineId === 'live-search-hunter' &&
+    // Política de caché declarativa desde la definición del pipeline en DynamoDB
+    const pipelineDef = await PipelineRepository.getById(pipelineId).catch(() => null);
+    const cacheCfg = pipelineDef?.cache || null;
+    const cacheTtlMs = Number(cacheCfg?.ttlMs || HUNTER_CACHE_TTL_MS);
+    const shouldCacheProcess =
+      Boolean(cacheCfg?.enabled) &&
       !inputData?.bypassCache &&
       !inputData?.forceRefresh &&
-      HUNTER_CACHE_TTL_MS > 0;
+      cacheTtlMs > 0;
 
-    if (shouldCacheLiveHunter) {
-      const cacheKey = buildHunterCacheKey(inputData, { clientId });
+    if (shouldCacheProcess) {
+      const cacheKey = `${pipelineId}:${buildHunterCacheKey(inputData, { clientId })}`;
       const cached = getValidCache(liveHunterProcessCache, cacheKey);
       if (cached?.processId) {
-        console.log(`[PipelineService] ⚡ Cache HIT para live-search-hunter ("${inputData?.query || inputData?.name || ''}") -> processId: ${cached.processId}`);
+        console.log(`[PipelineService] ⚡ Cache HIT para ${pipelineId} ("${inputData?.query || inputData?.name || ''}") -> processId: ${cached.processId}`);
         return cached.processId;
       }
 
       const existingInFlight = liveHunterProcessInFlight.get(cacheKey);
       if (existingInFlight) {
-        console.log(`[PipelineService] ⏳ Dedup in-flight para live-search-hunter ("${inputData?.query || inputData?.name || ''}")`);
+        console.log(`[PipelineService] ⏳ Dedup in-flight para ${pipelineId} ("${inputData?.query || inputData?.name || ''}")`);
         return existingInFlight;
       }
 
@@ -71,7 +75,7 @@ class PipelineService {
           userEmail,
           clientId
         });
-        setBoundedCache(liveHunterProcessCache, cacheKey, { processId });
+        setBoundedCache(liveHunterProcessCache, cacheKey, { processId }, cacheTtlMs);
         return processId;
       })();
 

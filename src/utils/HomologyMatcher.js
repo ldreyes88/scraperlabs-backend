@@ -377,7 +377,7 @@ function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {
  * @param {Object} candidate - { title/name, price, marketplace }
  * @returns {Object} { score: number, isMatch: boolean, reasons: string[] }
  */
-function calculateHomologyScore(base = {}, candidate = {}) {
+function calculateHomologyScore(base = {}, candidate = {}, options = {}) {
   const baseName = base.name || '';
   const candName = candidate.title || candidate.name || '';
   const baseNorm = cleanString(baseName);
@@ -709,8 +709,13 @@ function calculateHomologyScore(base = {}, candidate = {}) {
 
   // Normalizar score entre 0 y 100
   const finalScore = Math.max(0, Math.min(100, score));
-  // Si es búsqueda abierta con coincidencia completa, el umbral es más flexible (>= 50)
-  const threshold = (isOpenSearch && tokenMatchRatio >= 0.95) ? 50 : 65;
+  // Umbral configurable por pipeline/nodo (default 65; 50 en búsqueda abierta con coincidencia total)
+  const configuredThreshold = Number(options.threshold);
+  const baseThreshold = Number.isFinite(configuredThreshold) && configuredThreshold > 0 ? configuredThreshold : 65;
+  const openThreshold = Number.isFinite(Number(options.openSearchThreshold)) && Number(options.openSearchThreshold) > 0
+    ? Number(options.openSearchThreshold)
+    : 50;
+  const threshold = (isOpenSearch && tokenMatchRatio >= 0.95) ? openThreshold : baseThreshold;
   const isMatch = finalScore >= threshold; // Umbral de aceptación homóloga
 
   return {
