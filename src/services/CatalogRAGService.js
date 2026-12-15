@@ -3,9 +3,6 @@
 // y nombrado de familias y productos de Oferty (usado por pipelines AI y /api/ai/enrich-product).
 
 const axios = require('axios');
-const BotKnowledgeRepository = require('../repositories/BotKnowledgeRepository');
-
-const CATALOG_BOT_ID = process.env.CATALOG_RAG_BOT_ID || 'oferty-catalog-architect';
 
 const DEFAULT_CATALOG_RULES = `# REGLAS OFICIALES DE NOMBRADO Y ESTRUCTURA DE CATÁLOGO (ESTÁNDAR OFERTY)
 
@@ -83,43 +80,14 @@ function normalizeObjectKeysLower(obj) {
 }
 
 class CatalogRAGService {
-  static getBotId() {
-    return CATALOG_BOT_ID;
-  }
-
   static getDefaultRules() {
     return DEFAULT_CATALOG_RULES;
   }
 
   /**
-   * Obtiene las reglas de conocimiento desde ScraperLab-BotKnowledge (botId: ofert-catalog-architect)
-   * con fallback inmediato a DEFAULT_CATALOG_RULES.
+   * Retorna las reglas canónicas oficiales de estructuración y nombrado de catálogo.
    */
   static async getKnowledgeRules() {
-    try {
-      const items = await BotKnowledgeRepository.getByBotId(CATALOG_BOT_ID);
-      if (Array.isArray(items) && items.length > 0) {
-        const blocks = items.map((item) => {
-          const parts = [];
-          if (item.title) parts.push(`### ${item.title}`);
-          if (item.summary) parts.push(item.summary);
-          if (Array.isArray(item.services) && item.services.length > 0) {
-            parts.push('Reglas / Ejemplos:\n' + item.services.map(s => `- ${s}`).join('\n'));
-          }
-          if (Array.isArray(item.faqs) && item.faqs.length > 0) {
-            parts.push('Criterios clave:\n' + item.faqs.map(f => `- ${f.question}: ${f.answer}`).join('\n'));
-          }
-          return parts.join('\n');
-        }).filter(Boolean);
-
-        if (blocks.length > 0) {
-          return `${DEFAULT_CATALOG_RULES}\n\n=== CONOCIMIENTO ADICIONAL (BOT KNOWLEDGE: ${CATALOG_BOT_ID}) ===\n${blocks.join('\n\n')}`;
-        }
-      }
-    } catch (err) {
-      console.warn(`[CatalogRAGService] No se pudo consultar BotKnowledge (${CATALOG_BOT_ID}), usando reglas base:`, err.message);
-    }
-
     return DEFAULT_CATALOG_RULES;
   }
 
@@ -169,14 +137,12 @@ class CatalogRAGService {
   }
 
   /**
-   * Construye el contexto RAG completo (Reglas canónicas + BotKnowledge + Ejemplos en vivo del catálogo).
+   * Construye el contexto RAG completo (Reglas canónicas + Ejemplos en vivo del catálogo).
    * Permite inyectar `liveData` ya resuelto por un nodo del pipeline (rag_search) para evitar doble llamada HTTP.
    */
   static async buildFullRAGContext({ query = '', brand = '', category = '', liveData = null } = {}) {
-    const [rulesText, liveCatalog] = await Promise.all([
-      this.getKnowledgeRules(),
-      liveData ? Promise.resolve(liveData) : this.fetchLiveCatalogContext({ query, brand, category })
-    ]);
+    const rulesText = DEFAULT_CATALOG_RULES;
+    const liveCatalog = liveData || (await this.fetchLiveCatalogContext({ query, brand, category }));
 
     const livePromptSection =
       liveCatalog?.ragPromptContext ||
