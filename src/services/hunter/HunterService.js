@@ -1,0 +1,645 @@
+// src/services/hunter/HunterService.js
+/**
+ * Servicio especializado de Hunter IA:
+ * - Búsqueda multi-marketplace en paralelo (VTEX, Algolia, Homecenter BFF, ScraperService fallback)
+ * - Evaluación de homología con HomologyMatcher
+ * - Verificación por lotes de variantes propuestas por Gemini (gemini_first)
+ */
+const ScraperService = require('../ScraperService');
+const { calculateHomologyScore } = require('../../utils/HomologyMatcher');
+const { searchVtexProducts } = require('../../utils/vtex');
+const {
+  HUNTER_CACHE_TTL_MS,
+  hunterResultCache,
+  hunterResultInFlight,
+  buildHunterCacheKey,
+  getValidCache,
+  setBoundedCache
+} = require('../pipeline/PipelineCache');
+
+const MARKETPLACE_CONFIGS = {
+  alkosto: {
+    domainId: 'alkosto.com',
+    name: 'Alkosto',
+    connector: 'algolia',
+    algoliaIndex: 'alkostoIndexAlgoliaPRD',
+    host: 'https://www.alkosto.com',
+    searchUrl: (q) => `https://www.alkosto.com/search?text=${encodeURIComponent(q)}`
+  },
+  ktronix: {
+    domainId: 'ktronix.com',
+    name: 'Ktronix',
+    connector: 'algolia',
+    algoliaIndex: 'ktronixIndexAlgoliaPRD',
+    host: 'https://www.ktronix.com',
+    searchUrl: (q) => `https://www.ktronix.com/search?text=${encodeURIComponent(q)}`
+  },
+  alkomprar: {
+    domainId: 'alkomprar.com',
+    name: 'Alkomprar',
+    connector: 'algolia',
+    algoliaIndex: 'alkomprarIndexAlgoliaPRD',
+    host: 'https://www.alkomprar.com',
+    searchUrl: (q) => `https://www.alkomprar.com/search?text=${encodeURIComponent(q)}`
+  },
+  exito: {
+    domainId: 'exito.com',
+    name: 'Éxito',
+    connector: 'vtex',
+    searchUrl: (q) => `https://www.exito.com/s?q=${encodeURIComponent(q)}`
+  },
+  jumbo: {
+    domainId: 'jumbocolombia.com',
+    name: 'Jumbo',
+    connector: 'vtex',
+    searchUrl: (q) => `https://www.jumbocolombia.com/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
+  },
+  metro: {
+    domainId: 'tiendasmetro.co',
+    name: 'Metro',
+    connector: 'vtex',
+    searchUrl: (q) => `https://www.tiendasmetro.co/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
+  },
+  olimpica: {
+    domainId: 'olimpica.com',
+    name: 'Olímpica',
+    connector: 'vtex',
+    searchUrl: (q) => `https://www.olimpica.com/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
+  },
+  panamericana: {
+    domainId: 'panamericana.com.co',
+    name: 'Panamericana',
+    connector: 'vtex',
+    searchUrl: (q) => `https://www.panamericana.com.co/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
+  },
+  homecenter: {
+    domainId: 'homecenter.com.co',
+    name: 'Homecenter',
+    connector: 'homecenter',
+    searchUrl: (q) => `https://www.homecenter.com.co/homecenter-co/search/?Ntt=${encodeURIComponent(q)}`
+  },
+  mercadolibre: {
+    domainId: 'mercadolibre.com.co',
+    name: 'Mercado Libre',
+    connector: 'scraper',
+    searchUrl: (q) => `https://listado.mercadolibre.com.co/${encodeURIComponent(q)}`
+  },
+  falabella: {
+    domainId: 'falabella.com.co',
+    name: 'Falabella',
+    connector: 'scraper',
+    searchUrl: (q) => `https://www.falabella.com.co/falabella-co/search?Ntt=${encodeURIComponent(q)}`
+  },
+  maccenter: {
+    domainId: 'mac-center.com',
+    name: 'Mac Center',
+    connector: 'scraper',
+    searchUrl: (q) => `https://mac-center.com/search?q=${encodeURIComponent(q)}`
+  },
+  ishop: {
+    domainId: 'co.tiendasishop.com',
+    name: 'iShop',
+    connector: 'scraper',
+    searchUrl: (q) => `https://co.tiendasishop.com/search?q=${encodeURIComponent(q)}`
+  },
+  claro: {
+    domainId: 'tienda.claro.com.co',
+    name: 'Tienda Claro',
+    connector: 'scraper',
+    searchUrl: (q) => `https://tienda.claro.com.co/claro/catalogo?q=${encodeURIComponent(q)}`
+  }
+};
+
+const ALGOLIA_APP_ID = 'QX5IPS1B1Q';
+const ALGOLIA_API_KEY = 'ODNiNzFhOTg5MWEyNWYxZGIyMmMyODFjYjNkMWU3NjVhNjUzYzgzZWUwMjkwODI3NmM4MDliNTY4OTEzODc5NCZmaWx0ZXJzPWF2YWlsYWJsZUJ1eUJ1dE5vdFZpc2libGVfYm9vbGVhbiUzQWZhbHNl';
+
+const ELECTRO_KEYWORDS = [
+  'televisor', 'televisores', 'tv', 'smart tv', 'nevera', 'neveras', 'refrigerador',
+  'lavadora', 'lavadoras', 'secadora', 'microondas', 'freidora', 'aire acondicionado',
+  'aspiradora', 'licuadora', 'cafetera', 'estufa', 'horno'
+];
+
+const TECH_KEYWORDS = [
+  'celular', 'celulares', 'smartphone', 'telefono', 'iphone', 'samsung', 'xiaomi',
+  'motorola', 'huawei', 'computador', 'computadores', 'laptop', 'portatil', 'portátil',
+  'macbook', 'lenovo', 'asus', 'dell', 'hp', 'tablet', 'tablets', 'ipad', 'audifonos', 'audífonos',
+  'airpods', 'auriculares', 'smartwatch', 'reloj inteligente', 'consola', 'playstation',
+  'ps5', 'xbox', 'nintendo', 'switch', 'monitor', 'teclado', 'mouse', 'gamer',
+  'microfono', 'micrófono', 'mic', 'parlante', 'altavoz', 'camara', 'cámara', 'drone', 'dji'
+];
+
+function toSafeNumber(val, fallback = 0) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+async function fetchVtexCandidates(marketCfg, searchTerms, query, limit) {
+  try {
+    const items = await searchVtexProducts(marketCfg.domainId, searchTerms, limit);
+    if (!items.length) return [];
+    return items.slice(0, limit).map((item, idx) => ({
+      marketplace: marketCfg.name,
+      marketplaceName: marketCfg.name,
+      store: marketCfg.name,
+      domainId: marketCfg.domainId,
+      seller: item.seller || marketCfg.name,
+      name: item.title || query,
+      productName: item.title || query,
+      title: item.title || query,
+      brand: item.brand || '',
+      currentPrice: item.currentPrice,
+      originalPrice: item.originalPrice,
+      discount: item.discount,
+      pay_options: item.pay_options || {},
+      url: item.url || marketCfg.searchUrl(searchTerms),
+      image: item.image || null,
+      position: idx + 1
+    }));
+  } catch (err) {
+    console.warn(`[Hunter] Error en conector directo VTEX de ${marketCfg.name}:`, err.message);
+    return [];
+  }
+}
+
+async function fetchAlgoliaCandidates(marketCfg, searchTerms, query, limit) {
+  try {
+    const algoliaUrl = `https://${ALGOLIA_APP_ID}-dsn.algolia.net/1/indexes/${marketCfg.algoliaIndex}/query`;
+    const res = await fetch(algoliaUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Algolia-Application-Id': ALGOLIA_APP_ID,
+        'X-Algolia-API-Key': ALGOLIA_API_KEY
+      },
+      body: JSON.stringify({ query: searchTerms, hitsPerPage: limit })
+    });
+
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (!Array.isArray(data.hits) || !data.hits.length) return [];
+
+    return data.hits.slice(0, limit).map((hit, idx) => {
+      const price = toSafeNumber(hit.lowestprice_double || hit.discountprice_double || hit.pricevalue_cop_double, 0);
+      const origPrice = toSafeNumber(hit.baseprice_cop_string || hit.pricevalue_cop_double, price);
+      const discount = toSafeNumber(
+        hit.percentagediscount_string,
+        origPrice > price && origPrice > 0 ? Math.round(((origPrice - price) / origPrice) * 100) : 0
+      );
+      const pUrl = hit.url_es_string ? `${marketCfg.host}${hit.url_es_string}` : `${marketCfg.host}/search?text=${encodeURIComponent(searchTerms)}`;
+      const pImg = hit['img-750wx750h_string'] || hit['img-310wx310h_string'] || hit['img-1400wx1400h_string'] || null;
+      const pName = hit.name_text_es || query;
+      const pBrand = hit.brand_string || (Array.isArray(hit.brand_string_mv) ? hit.brand_string_mv[0] : hit.marca_text) || '';
+
+      return {
+        marketplace: marketCfg.name,
+        marketplaceName: marketCfg.name,
+        store: marketCfg.name,
+        domainId: marketCfg.domainId,
+        name: pName,
+        productName: pName,
+        title: pName,
+        brand: pBrand,
+        currentPrice: price,
+        originalPrice: origPrice,
+        discount,
+        url: pUrl,
+        image: pImg,
+        position: idx + 1
+      };
+    });
+  } catch (err) {
+    console.warn(`[Hunter] Error en conector directo Algolia de ${marketCfg.name}:`, err.message);
+    return [];
+  }
+}
+
+async function fetchHomecenterCandidates(marketCfg, searchTerms, query, limit) {
+  try {
+    const hcUrl = `https://www.homecenter.com.co/s/search/v1/soco?q=${encodeURIComponent(searchTerms)}&currentpage=1&priceGroup=10`;
+    const res = await fetch(hcUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'application/json'
+      }
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    const results = json?.data?.results || [];
+    if (!Array.isArray(results) || !results.length) return [];
+
+    return results.slice(0, limit).map((item, idx) => {
+      const prices = Array.isArray(item.prices) ? item.prices : [];
+      const internetObj = prices.find((p) => String(p.type).toUpperCase() === 'INTERNET') || prices[0];
+      const normalObj = prices.find((p) => String(p.type).toUpperCase() === 'NORMAL') || internetObj;
+      const cmrObj = prices.find((p) => String(p.type).toUpperCase() === 'CMR');
+
+      const price = toSafeNumber(internetObj?.priceWithoutFormatting, 0);
+      const origPrice = toSafeNumber(normalObj?.priceWithoutFormatting, price);
+      const discount = origPrice > price && origPrice > 0 ? Math.round(((origPrice - price) / origPrice) * 100) : 0;
+      const pName = item.displayName || query;
+      const pUrl = item.productId
+        ? `https://www.homecenter.com.co/homecenter-co/product/${item.productId}`
+        : marketCfg.searchUrl(searchTerms);
+
+      const pay_options = {};
+      const cmrPrice = toSafeNumber(cmrObj?.priceWithoutFormatting, 0);
+      if (cmrPrice > 0 && cmrPrice < price) {
+        pay_options.cmr = {
+          id: 'cmr',
+          name: 'Tarjeta CMR',
+          price: cmrPrice,
+          currency: 'COP',
+          discount_percentage: Math.round((1 - cmrPrice / price) * 100),
+          badge: 'CMR'
+        };
+      }
+
+      return {
+        marketplace: marketCfg.name,
+        marketplaceName: marketCfg.name,
+        store: marketCfg.name,
+        domainId: marketCfg.domainId,
+        name: pName,
+        productName: pName,
+        title: pName,
+        brand: item.brand || '',
+        currentPrice: price,
+        originalPrice: origPrice,
+        discount,
+        pay_options,
+        url: pUrl,
+        image: item.mediaUrls?.[0] || null,
+        position: idx + 1
+      };
+    }).filter((c) => c.currentPrice > 0);
+  } catch (err) {
+    console.warn('[Hunter] Error en conector directo de Homecenter:', err.message);
+    return [];
+  }
+}
+
+async function fetchScraperCandidates(marketCfg, searchTerms, query, limit) {
+  const searchUrl = marketCfg.searchUrl(searchTerms);
+  console.log(`[Hunter] Buscando vía ScraperService en ${marketCfg.name}: ${searchUrl}`);
+  try {
+    const scrapeRes = await ScraperService.scrapeUrl(searchUrl, false, 'search', null, null, 'simple', { limit });
+    if (!scrapeRes?.success || !Array.isArray(scrapeRes.data?.results) || !scrapeRes.data.results.length) {
+      return [];
+    }
+    return scrapeRes.data.results.slice(0, limit).map((res, idx) => {
+      const price = toSafeNumber(res.currentPrice || res.price, 0);
+      const origPrice = toSafeNumber(res.originalPrice || res.price, price);
+      const discount = toSafeNumber(
+        res.discount,
+        origPrice > price && origPrice > 0 ? Math.round(((origPrice - price) / origPrice) * 100) : 0
+      );
+      const pName = res.title || res.name || query;
+
+      return {
+        marketplace: marketCfg.name,
+        marketplaceName: marketCfg.name,
+        store: marketCfg.name,
+        domainId: marketCfg.domainId,
+        name: pName,
+        productName: pName,
+        title: pName,
+        currentPrice: price,
+        originalPrice: origPrice,
+        discount,
+        url: res.url || res.productUrl || searchUrl,
+        image: res.image || res.imageUrl || null,
+        position: idx + 1
+      };
+    });
+  } catch (err) {
+    console.warn(`[Hunter] Error buscando en ${marketCfg.name}:`, err.message);
+    return [];
+  }
+}
+
+function enrichSearchTerms(query, input = {}) {
+  const specs = input.specs || {};
+  const variantSpecs = input.variantSpecs || {};
+  let searchTerms = query;
+
+  // Extraer pulgadas únicamente para categorías de pantallas grandes (TVs / Monitores)
+  const categoryNorm = String(input.category || '').toLowerCase();
+  const isLargeScreenCategory = /(televisor|tv|monitor|proyector)/i.test(categoryNorm) || /(televisor|smart\s*tv|uhd|qled|oled|monitor)/i.test(query);
+  const inchSpec = specs.tamano_pantalla || specs.pulgadas || (isLargeScreenCategory ? specs.pantalla : null) || input.tamano_pantalla;
+  if (inchSpec && isLargeScreenCategory && !/\b\d+\s*(pulgadas|pulg|"|'|cm)\b/i.test(query)) {
+    const inchStr = String(inchSpec);
+    const explicitMatch = inchStr.match(/(\d+(?:\.\d+)?)\s*(?:pulgadas|pulg|"|')/i) || inchStr.match(/^\s*(\d+)\s*$/);
+    const parsedInches = explicitMatch ? Math.round(Number(explicitMatch[1])) : 0;
+    if (parsedInches >= 18) {
+      searchTerms = `${query} ${parsedInches} Pulgadas`;
+    }
+  }
+
+  // Si el producto tiene color en specs/variantSpecs y no está en el query, incluirlo
+  const colorSpec = input.color || variantSpecs.color || specs.color || specs.Color || '';
+  if (colorSpec && !new RegExp(`\\b${String(colorSpec).trim().split(/\s+/)[0]}\\b`, 'i').test(searchTerms)) {
+    searchTerms = `${searchTerms} ${String(colorSpec).trim()}`;
+  }
+
+  return { searchTerms, colorSpec, specs, variantSpecs };
+}
+
+function classifyDeterministic(query, marketplacesFound) {
+  const normalizedText = `${query} ${marketplacesFound.map(m => m.name).join(' ')}`
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  const isElectro = ELECTRO_KEYWORDS.some(kw => normalizedText.includes(kw));
+  const isTech = TECH_KEYWORDS.some(kw => normalizedText.includes(kw));
+  const category = isElectro ? 'Electrodomésticos' : (isTech ? 'Tecnología' : 'Otros');
+  const topMarketName = marketplacesFound.length > 0 ? marketplacesFound[0].name : query;
+
+  return {
+    isTechOrElectro: isElectro || isTech,
+    category,
+    name: topMarketName || query,
+    brand: 'Genérica',
+    giftRecommendation: null
+  };
+}
+
+class HunterService {
+  async runHunterSearch(node, state) {
+    const query = state.input?.query || state.input?.name || state.input?.product_family_name || '';
+    const isDiscoveryMode = node.config?.mode === 'discovery' || Boolean(state.input?.discoveryMode);
+    const limitPerMarket = Number(node.config?.limitPerMarket || (isDiscoveryMode ? 6 : 3));
+    const rawMarkets = state.input?.marketplaces || node.config?.marketplaces || ['exito', 'alkosto', 'mercadolibre'];
+
+    const targetMarkets = Array.isArray(rawMarkets)
+      ? rawMarkets
+      : String(rawMarkets).split(',').map(m => m.trim().toLowerCase());
+
+    const { searchTerms, colorSpec, specs, variantSpecs } = enrichSearchTerms(query, state.input);
+    const hasVariants = Boolean(colorSpec) || Object.keys(variantSpecs).length > 0;
+    const effectiveLimit = hasVariants ? Math.max(limitPerMarket, 6) : limitPerMarket;
+
+    console.log(`[Hunter] Iniciando búsqueda multi-sitio en paralelo para: "${searchTerms}" (Original: "${query}")`, targetMarkets);
+
+    const shouldCacheHunter =
+      !state.input?.bypassCache &&
+      !state.input?.forceRefresh &&
+      HUNTER_CACHE_TTL_MS > 0;
+
+    const hunterCacheKey = shouldCacheHunter
+      ? buildHunterCacheKey(state.input, {
+          searchTerms,
+          targetMarkets,
+          isDiscoveryMode,
+          limitPerMarket
+        })
+      : null;
+
+    if (hunterCacheKey) {
+      const cachedHunter = getValidCache(hunterResultCache, hunterCacheKey);
+      if (cachedHunter?.data) {
+        console.log(`[Hunter] ⚡ Cache HIT para "${searchTerms}" (${targetMarkets.join(', ')})`);
+        const cloned = { ...cachedHunter.data, fromCache: true };
+        state.output = cloned;
+        return cloned;
+      }
+
+      const inFlightHunter = hunterResultInFlight.get(hunterCacheKey);
+      if (inFlightHunter) {
+        console.log(`[Hunter] ⏳ Dedup in-flight para "${searchTerms}" (${targetMarkets.join(', ')})`);
+        const sharedResult = await inFlightHunter;
+        const cloned = { ...sharedResult, fromCache: true };
+        state.output = cloned;
+        return cloned;
+      }
+    }
+
+    const executeHunterWork = async () => {
+      const baseProductInfo = {
+        name: searchTerms,
+        price: toSafeNumber(state.input?.price || state.input?.currentPrice || 0),
+        brand: state.input?.brand || '',
+        category: state.input?.category || '',
+        model: state.input?.model || state.input?.modelName || '',
+        color: colorSpec || '',
+        ram: state.input?.ram || variantSpecs.ram || specs.ram || specs.memoria_ram || specs.RAM || '',
+        storage: state.input?.storage || variantSpecs.storage || specs.storage || specs.almacenamiento || specs.capacidad || '',
+        variantSpecs,
+        variantType: Array.isArray(state.input?.variantType) ? state.input.variantType : []
+      };
+
+      const promises = targetMarkets.map(async (marketKey) => {
+        const key = marketKey.toLowerCase().replace(/[^a-z]/g, '');
+        const marketCfg = MARKETPLACE_CONFIGS[key];
+        if (!marketCfg) return null;
+
+        console.log(`[Hunter] Ejecutando búsqueda live para ${key} con término "${searchTerms}"...`);
+
+        let candidates = [];
+        if (marketCfg.connector === 'vtex') {
+          candidates = await fetchVtexCandidates(marketCfg, searchTerms, query, effectiveLimit);
+        } else if (marketCfg.connector === 'algolia') {
+          candidates = await fetchAlgoliaCandidates(marketCfg, searchTerms, query, effectiveLimit);
+        } else if (marketCfg.connector === 'homecenter') {
+          candidates = await fetchHomecenterCandidates(marketCfg, searchTerms, query, limitPerMarket);
+        } else {
+          candidates = await fetchScraperCandidates(marketCfg, searchTerms, query, limitPerMarket);
+        }
+
+        if (!candidates.length) return null;
+
+        if (isDiscoveryMode) {
+          const validItems = candidates
+            .filter(c => Number(c.currentPrice) > 0)
+            .map(c => ({ ...c, success: true, storeKey: key, scrapedTitle: c.name }));
+          return validItems.length > 0 ? validItems : null;
+        }
+
+        let bestCandidate = null;
+        let highestScore = -1;
+
+        for (const cand of candidates) {
+          const homology = calculateHomologyScore(baseProductInfo, cand);
+          cand.homologyScore = homology.score;
+          cand.isMatch = homology.isMatch;
+          cand.homologyReasons = homology.reasons;
+
+          if (homology.isMatch && homology.score > highestScore) {
+            highestScore = homology.score;
+            bestCandidate = cand;
+          }
+        }
+
+        if (!bestCandidate) {
+          console.log(`[Hunter] ⚠️ No se encontró producto homólogo válido en ${key} (Candidatos evaluados: ${candidates.length})`);
+          return null;
+        }
+
+        console.log(`[Hunter] ✅ Homólogo encontrado en ${key}: "${bestCandidate.name}" con score ${bestCandidate.homologyScore}%`);
+        bestCandidate.success = true;
+        bestCandidate.storeKey = key;
+        bestCandidate.scrapedTitle = bestCandidate.name;
+        return bestCandidate;
+      });
+
+      const settled = await Promise.all(promises);
+      const marketplacesFound = isDiscoveryMode
+        ? settled.filter(Boolean).flat()
+        : settled.filter(Boolean);
+
+      const discoveryItems = marketplacesFound.map(m => ({
+        marketplace: m.marketplace || m.store,
+        title: m.name || m.title,
+        brand: m.brand || '',
+        currentPrice: m.currentPrice,
+        originalPrice: m.originalPrice,
+        discount: m.discount || 0,
+        url: m.url,
+        image: m.image || null
+      }));
+
+      const discoverySummary = discoveryItems.length > 0
+        ? discoveryItems.map((it, idx) =>
+            `${idx + 1}. [${it.marketplace}] ${it.title} | Precio: $${Number(it.currentPrice || 0).toLocaleString('es-CO')} COP | URL: ${it.url}`
+          ).join('\n')
+        : 'No se encontraron ofertas activas en los marketplaces consultados de Colombia.';
+
+      const classification = classifyDeterministic(query, marketplacesFound);
+
+      return {
+        success: true,
+        foundCount: marketplacesFound.length,
+        query,
+        name: classification.name || query,
+        brand: classification.brand || 'Genérica',
+        category: classification.category || 'Tecnología',
+        isTechOrElectro: Boolean(classification.isTechOrElectro),
+        giftRecommendation: null,
+        marketplacesFound,
+        totalMarketsFound: marketplacesFound.length,
+        discoveryItems,
+        discoverySummary
+      };
+    };
+
+    if (!hunterCacheKey) {
+      const outputResult = await executeHunterWork();
+      state.output = outputResult;
+      return outputResult;
+    }
+
+    const workPromise = executeHunterWork();
+    hunterResultInFlight.set(hunterCacheKey, workPromise);
+    try {
+      const outputResult = await workPromise;
+      setBoundedCache(hunterResultCache, hunterCacheKey, { data: outputResult });
+      state.output = outputResult;
+      return outputResult;
+    } finally {
+      hunterResultInFlight.delete(hunterCacheKey);
+    }
+  }
+
+  async verifyVariants(node, state) {
+    const sourceNodeId = node.config?.sourceNodeId || 'gemini_cataloger';
+    const catalogData = state.nodes?.[sourceNodeId] || state.output || {};
+    const family = catalogData.family || null;
+    const proposedProducts = Array.isArray(catalogData.products) ? catalogData.products : [];
+    const targetMarkets = node.config?.marketplaces || state.input?.marketplaces || [
+      'alkosto', 'exito', 'mercadolibre', 'falabella', 'ktronix', 'homecenter'
+    ];
+
+    console.log(`[HunterVerify] Validando ${proposedProducts.length} variantes propuestas por Gemini en Colombia...`);
+
+    const verifiedProducts = [];
+    const discardedProducts = [];
+
+    const BATCH_SIZE = Number(node.config?.batchSize || 3);
+    for (let i = 0; i < proposedProducts.length; i += BATCH_SIZE) {
+      const batch = proposedProducts.slice(i, i + BATCH_SIZE);
+      const batchResults = await Promise.all(batch.map(async (prod) => {
+        const subState = {
+          input: {
+            query: prod.name,
+            name: prod.name,
+            brand: prod.brand || family?.brand || '',
+            category: prod.category || family?.category || '',
+            model: prod.model || '',
+            specs: prod.specs || {},
+            variantSpecs: prod.variantSpecs || {},
+            variantType: Array.isArray(prod.variantType) ? prod.variantType : [],
+            marketplaces: targetMarkets
+          },
+          nodes: {}
+        };
+
+        try {
+          const hunterRes = await this.runHunterSearch(
+            { id: `${node.id}_check`, type: 'HUNTER_SCRAPING', config: { marketplaces: targetMarkets, limitPerMarket: 3 } },
+            subState
+          );
+          const offers = (hunterRes?.marketplacesFound || []).map(o => ({
+            marketplace: o.marketplace || o.store,
+            title: o.name || o.title,
+            currentPrice: o.currentPrice,
+            originalPrice: o.originalPrice,
+            discount: o.discount || 0,
+            url: o.url,
+            image: o.image || null,
+            homologyScore: o.homologyScore || 0
+          }));
+
+          const firstImg = offers.find(o => o.image)?.image || null;
+          return {
+            product: {
+              ...prod,
+              image: prod.image || firstImg || undefined,
+              availableInColombia: offers.length > 0,
+              verifiedOffersCount: offers.length,
+              verifiedOffers: offers
+            },
+            hasOffers: offers.length > 0
+          };
+        } catch (err) {
+          console.warn(`[HunterVerify] Error verificando variante "${prod.name}":`, err.message);
+          return {
+            product: {
+              ...prod,
+              availableInColombia: false,
+              verifiedOffersCount: 0,
+              verifiedOffers: []
+            },
+            hasOffers: false
+          };
+        }
+      }));
+
+      for (const r of batchResults) {
+        if (r.hasOffers) {
+          verifiedProducts.push(r.product);
+        } else {
+          discardedProducts.push(r.product);
+        }
+      }
+    }
+
+    const result = {
+      success: true,
+      strategy: 'gemini_first',
+      family,
+      products: verifiedProducts,
+      discardedProducts,
+      stats: {
+        proposedCount: proposedProducts.length,
+        verifiedCount: verifiedProducts.length,
+        discardedCount: discardedProducts.length
+      }
+    };
+
+    state.output = result;
+    return result;
+  }
+}
+
+module.exports = new HunterService();
+module.exports.MARKETPLACE_CONFIGS = MARKETPLACE_CONFIGS;
