@@ -146,18 +146,15 @@ function areTokensEquivalent(t1 = '', t2 = '') {
 
 /**
  * Extrae la familia/nivel de procesador normalizado de un texto (Intel Core, Ryzen, Apple M, Celeron, etc.)
+ * Unifica "Core Ultra 5" / "Core i5" / "Core 5" bajo el mismo nivel para tolerar títulos comerciales.
  */
 function extractProcessor(text = '') {
   const norm = cleanString(text);
   if (!norm) return null;
 
-  // Intel Core Ultra 5/7/9
-  const ultra = norm.match(/\bcore\s+ultra\s+([3579])\b/);
-  if (ultra) return `intel_ultra_${ultra[1]}`;
-
-  // Intel Core i3/i5/i7/i9 o Core 3/5/7/9
-  const coreI = norm.match(/\b(?:intel\s+)?core\s+i?([3579])\b/) || norm.match(/\bi([3579])\b/);
-  if (coreI) return `intel_core_${coreI[1]}`;
+  // Intel Core (Ultra 5, i5, 5 -> intel_core_5)
+  const coreIntel = norm.match(/\b(?:intel\s+)?core\s+(?:ultra\s+)?i?([3579])\b/) || norm.match(/\bi([3579])\b/);
+  if (coreIntel) return `intel_core_${coreIntel[1]}`;
 
   // AMD Ryzen 3/5/7/9
   const ryzen = norm.match(/\bryzen\s+([3579])\b/);
@@ -175,23 +172,31 @@ function extractProcessor(text = '') {
 }
 
 /**
- * Valida estrictamente cada variante declarada en base.variantSpecs contra el candidato.
- * Si el candidato declara explícitamente un valor distinto para esa variante, lo descarta (score 0).
+ * Valida dinámicamente cada variante declarada en base.variantSpecs contra el candidato en 2 niveles:
+ * - Nivel 1 (Estricto): color, storage, ram, pulgadas, procesador, capacidad física (kg/L/W) y edición (digital vs disco).
+ * - Nivel 2 (Flexible): panel (OLED/AMOLED equivalentes), conectividad, Hz y specs secundarias (penalización suave, no descarte).
  */
 function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {}, candColors = []) {
   if (!variantSpecs || typeof variantSpecs !== 'object') {
-    return { valid: true, bonus: 0, matchedReasons: [] };
+    return { valid: true, bonus: 0, penalty: 0, matchedReasons: [] };
   }
 
   let bonus = 0;
+  let penalty = 0;
   const matchedReasons = [];
 
-  // Pares mutuamente excluyentes para variantes comunes (edición, conectividad, panel)
-  const OPPOSING_GROUPS = [
-    ['digital', 'disco', 'fisica', 'lector'],
-    ['oled', 'amoled', 'qled', 'miniled', 'ips', 'lcd'],
-    ['wifi', 'cellular', 'lte']
+  // Edición principal (Estricto)
+  const STRICT_EDITION_GROUPS = [
+    ['digital', 'disco', 'fisica', 'lector']
   ];
+
+  // Specs secundarias (Flexible: penaliza suave en vez de descartar)
+  const SOFT_PANEL_FAMILIES = [
+    { canonical: 'oled', terms: ['oled', 'amoled', 'poled'] },
+    { canonical: 'qled', terms: ['qled', 'miniled', 'neo qled'] },
+    { canonical: 'lcd', terms: ['ips', 'lcd', 'led', 'tn', 'va'] }
+  ];
+  const SOFT_CONNECTIVITY_GROUP = ['wifi', 'cellular', 'lte'];
 
   for (const [rawKey, rawVal] of Object.entries(variantSpecs)) {
     if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') continue;
@@ -200,7 +205,7 @@ function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {
     const valStr = String(rawVal);
     const valNorm = cleanString(valStr);
 
-    // 1. Color
+    // 1. Color (Estricto)
     if (key.includes('color')) {
       const vColors = extractColors(valStr);
       if (vColors.length > 0 && candColors.length > 0) {
@@ -215,7 +220,7 @@ function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {
       continue;
     }
 
-    // 2. Almacenamiento
+    // 2. Almacenamiento (Estricto)
     if (/(storage|almacenamiento|ssd|disco)/.test(key)) {
       const sMatch = valNorm.match(/(\d+)\s*(gb|tb)\b/);
       if (sMatch && candAttrs.storage) {
@@ -231,7 +236,7 @@ function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {
       continue;
     }
 
-    // 3. RAM
+    // 3. RAM (Estricto)
     if (/\bram\b|memoria/.test(key)) {
       const rMatch = valNorm.match(/(\d+)\s*gb\b/);
       if (rMatch && candAttrs.ram) {
@@ -247,7 +252,7 @@ function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {
       continue;
     }
 
-    // 4. Pantalla / Pulgadas
+    // 4. Pantalla / Pulgadas (Estricto en pulgadas; flexible en tipo de panel)
     if (/(pantalla|pulgada|tamano)/.test(key)) {
       const inchMatch = valNorm.match(/(\d+(?:\.\d+)?)\s*(?:pulgadas|pulgada|pulg)\b/) || valNorm.match(/^(\d+(?:\.\d+)?)$/);
       const candInch = candAttrs.inches || (candNorm.match(/(\d+(?:\.\d+)?)\s*(?:pulgadas|pulgada|pulg)\b/)?.[1]);
@@ -263,10 +268,22 @@ function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {
         bonus += 5;
         matchedReasons.push(`Variante [${rawKey}] confirmada: ${inchMatch[1]}"`);
       }
+
+      // Validación flexible del panel (OLED ≈ AMOLED; discrepancia con LCD/IPS solo penaliza -15)
+      const basePanel = SOFT_PANEL_FAMILIES.find(f => f.terms.some(t => new RegExp(`\\b${t}\\b`, 'i').test(valNorm)));
+      const candPanel = SOFT_PANEL_FAMILIES.find(f => f.terms.some(t => new RegExp(`\\b${t}\\b`, 'i').test(candNorm)));
+      if (basePanel && candPanel) {
+        if (basePanel.canonical === candPanel.canonical) {
+          bonus += 5;
+        } else {
+          penalty += 15;
+          matchedReasons.push(`Panel distinto (flexible): base=${basePanel.canonical} vs cand=${candPanel.canonical} (-15 pts)`);
+        }
+      }
       continue;
     }
 
-    // 5. Procesador / CPU / Chip
+    // 5. Procesador / CPU / Chip (Estricto por serie/marca, flexible Ultra 5 ≈ Core 5)
     if (/(procesador|cpu|chip)/.test(key)) {
       const baseProc = extractProcessor(valStr);
       const candProc = extractProcessor(candNorm);
@@ -283,11 +300,12 @@ function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {
       continue;
     }
 
-    // 6. Capacidad en Kilos / Litros / Watts / Hz
+    // 6. Capacidad física (Kilos / Litros / Watts -> Estricto) y Frecuencia (Hz -> Flexible)
     const unitMatch = valNorm.match(/(\d+)\s*(kilos|kilo|kg|litros|litro|lts|lt|l|watts|watt|w|hz)\b/);
     if (unitMatch) {
       const expVal = unitMatch[1];
       const rawUnit = unitMatch[2];
+      const isSoftUnit = rawUnit === 'hz';
       const unitGroup = /^(kilos|kilo|kg)$/.test(rawUnit)
         ? '(kilos|kilo|kg)'
         : /^(litros|litro|lts|lt|l)$/.test(rawUnit)
@@ -297,20 +315,24 @@ function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {
         : 'hz';
       const candUnitMatch = candNorm.match(new RegExp(`\\b(\\d+)\\s*${unitGroup}\\b`));
       if (candUnitMatch && candUnitMatch[1] !== expVal) {
-        return {
-          valid: false,
-          reason: `Descartado: variante [${rawKey}] no coincide (base=${expVal}${rawUnit} vs cand=${candUnitMatch[1]}${candUnitMatch[2] || rawUnit})`
-        };
-      }
-      if (candUnitMatch && candUnitMatch[1] === expVal) {
+        if (isSoftUnit) {
+          penalty += 15;
+          matchedReasons.push(`Frecuencia distinta (flexible): base=${expVal}hz vs cand=${candUnitMatch[1]}hz (-15 pts)`);
+        } else {
+          return {
+            valid: false,
+            reason: `Descartado: variante [${rawKey}] no coincide (base=${expVal}${rawUnit} vs cand=${candUnitMatch[1]}${candUnitMatch[2] || rawUnit})`
+          };
+        }
+      } else if (candUnitMatch && candUnitMatch[1] === expVal) {
         bonus += 5;
         matchedReasons.push(`Variante [${rawKey}] confirmada: ${valStr}`);
       }
       continue;
     }
 
-    // 7. Variantes categóricas genéricas (ej. Edición Digital vs Disco, Talla, Panel, Conectividad)
-    for (const group of OPPOSING_GROUPS) {
+    // 7. Edición principal (Estricto: Digital vs Disco)
+    for (const group of STRICT_EDITION_GROUPS) {
       const baseInGroup = group.filter(t => new RegExp(`\\b${t}\\b`, 'i').test(valNorm));
       const candInGroup = group.filter(t => new RegExp(`\\b${t}\\b`, 'i').test(candNorm));
       if (baseInGroup.length > 0 && candInGroup.length > 0 && !baseInGroup.some(t => candInGroup.includes(t))) {
@@ -321,19 +343,23 @@ function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {
       }
     }
 
-    // Tallas explícitas (XS, S, M, L, XL, XXL)
+    // 8. Conectividad secundaria (Flexible: penaliza suave si difiere)
+    const baseConn = SOFT_CONNECTIVITY_GROUP.filter(t => new RegExp(`\\b${t}\\b`, 'i').test(valNorm));
+    const candConn = SOFT_CONNECTIVITY_GROUP.filter(t => new RegExp(`\\b${t}\\b`, 'i').test(candNorm));
+    if (baseConn.length > 0 && candConn.length > 0 && !baseConn.some(t => candConn.includes(t))) {
+      penalty += 15;
+      matchedReasons.push(`Conectividad distinta (flexible): base=${baseConn.join('/')} vs cand=${candConn.join('/')} (-15 pts)`);
+    }
+
+    // 9. Tallas (Flexible: penaliza suave si difiere)
     if (key.includes('talla') || key.includes('size')) {
       const sizeMatch = valNorm.match(/\b(xs|s|m|l|xl|xxl|\d{2})\b/);
       if (sizeMatch) {
-        const allSizes = ['xs', 's', 'm', 'l', 'xl', 'xxl'];
         const candSize = candNorm.match(/\btalla\s+(xs|s|m|l|xl|xxl|\d{2})\b/);
         if (candSize && candSize[1] !== sizeMatch[1]) {
-          return {
-            valid: false,
-            reason: `Descartado: variante [${rawKey}] no coincide (base=${sizeMatch[1]} vs cand=${candSize[1]})`
-          };
-        }
-        if (allSizes.includes(sizeMatch[1]) && candSize && candSize[1] === sizeMatch[1]) {
+          penalty += 15;
+          matchedReasons.push(`Talla distinta (flexible): base=${sizeMatch[1]} vs cand=${candSize[1]} (-15 pts)`);
+        } else if (candSize && candSize[1] === sizeMatch[1]) {
           bonus += 5;
           matchedReasons.push(`Variante [${rawKey}] confirmada: ${valStr}`);
         }
@@ -341,7 +367,7 @@ function validateDynamicVariants(variantSpecs = {}, candNorm = '', candAttrs = {
     }
   }
 
-  return { valid: true, bonus: Math.min(bonus, 15), matchedReasons };
+  return { valid: true, bonus: Math.min(bonus, 15), penalty: Math.min(penalty, 30), matchedReasons };
 }
 
 /**
@@ -593,6 +619,9 @@ function calculateHomologyScore(base = {}, candidate = {}) {
     }
     if (dynCheck.bonus > 0) {
       score += dynCheck.bonus;
+    }
+    if (dynCheck.penalty > 0) {
+      score -= dynCheck.penalty;
     }
     if (dynCheck.matchedReasons.length > 0) {
       reasons.push(...dynCheck.matchedReasons);
