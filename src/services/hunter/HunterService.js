@@ -1,13 +1,15 @@
 // src/services/hunter/HunterService.js
 /**
  * Servicio especializado de Hunter IA:
- * - Búsqueda multi-marketplace en paralelo (VTEX, Algolia, Homecenter BFF, ScraperService fallback)
+ * - Resuelve conectores de tiendas dinámicamente desde DomainConfigService (DynamoDB)
+ * - Búsqueda multi-marketplace en paralelo (VTEX, Algolia, Homecenter BFF, ScraperService)
  * - Evaluación de homología con HomologyMatcher
  * - Verificación por lotes de variantes propuestas por Gemini (gemini_first)
  */
 const ScraperService = require('../ScraperService');
 const { calculateHomologyScore } = require('../../utils/HomologyMatcher');
 const { searchVtexProducts } = require('../../utils/vtex');
+const { resolveMarketplace } = require('./MarketplaceConfigResolver');
 const {
   HUNTER_CACHE_TTL_MS,
   hunterResultCache,
@@ -16,102 +18,6 @@ const {
   getValidCache,
   setBoundedCache
 } = require('../pipeline/PipelineCache');
-
-const MARKETPLACE_CONFIGS = {
-  alkosto: {
-    domainId: 'alkosto.com',
-    name: 'Alkosto',
-    connector: 'algolia',
-    algoliaIndex: 'alkostoIndexAlgoliaPRD',
-    host: 'https://www.alkosto.com',
-    searchUrl: (q) => `https://www.alkosto.com/search?text=${encodeURIComponent(q)}`
-  },
-  ktronix: {
-    domainId: 'ktronix.com',
-    name: 'Ktronix',
-    connector: 'algolia',
-    algoliaIndex: 'ktronixIndexAlgoliaPRD',
-    host: 'https://www.ktronix.com',
-    searchUrl: (q) => `https://www.ktronix.com/search?text=${encodeURIComponent(q)}`
-  },
-  alkomprar: {
-    domainId: 'alkomprar.com',
-    name: 'Alkomprar',
-    connector: 'algolia',
-    algoliaIndex: 'alkomprarIndexAlgoliaPRD',
-    host: 'https://www.alkomprar.com',
-    searchUrl: (q) => `https://www.alkomprar.com/search?text=${encodeURIComponent(q)}`
-  },
-  exito: {
-    domainId: 'exito.com',
-    name: 'Éxito',
-    connector: 'vtex',
-    searchUrl: (q) => `https://www.exito.com/s?q=${encodeURIComponent(q)}`
-  },
-  jumbo: {
-    domainId: 'jumbocolombia.com',
-    name: 'Jumbo',
-    connector: 'vtex',
-    searchUrl: (q) => `https://www.jumbocolombia.com/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
-  },
-  metro: {
-    domainId: 'tiendasmetro.co',
-    name: 'Metro',
-    connector: 'vtex',
-    searchUrl: (q) => `https://www.tiendasmetro.co/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
-  },
-  olimpica: {
-    domainId: 'olimpica.com',
-    name: 'Olímpica',
-    connector: 'vtex',
-    searchUrl: (q) => `https://www.olimpica.com/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
-  },
-  panamericana: {
-    domainId: 'panamericana.com.co',
-    name: 'Panamericana',
-    connector: 'vtex',
-    searchUrl: (q) => `https://www.panamericana.com.co/${encodeURIComponent(q)}?_q=${encodeURIComponent(q)}&map=ft`
-  },
-  homecenter: {
-    domainId: 'homecenter.com.co',
-    name: 'Homecenter',
-    connector: 'homecenter',
-    searchUrl: (q) => `https://www.homecenter.com.co/homecenter-co/search/?Ntt=${encodeURIComponent(q)}`
-  },
-  mercadolibre: {
-    domainId: 'mercadolibre.com.co',
-    name: 'Mercado Libre',
-    connector: 'scraper',
-    searchUrl: (q) => `https://listado.mercadolibre.com.co/${encodeURIComponent(q)}`
-  },
-  falabella: {
-    domainId: 'falabella.com.co',
-    name: 'Falabella',
-    connector: 'scraper',
-    searchUrl: (q) => `https://www.falabella.com.co/falabella-co/search?Ntt=${encodeURIComponent(q)}`
-  },
-  maccenter: {
-    domainId: 'mac-center.com',
-    name: 'Mac Center',
-    connector: 'scraper',
-    searchUrl: (q) => `https://mac-center.com/search?q=${encodeURIComponent(q)}`
-  },
-  ishop: {
-    domainId: 'co.tiendasishop.com',
-    name: 'iShop',
-    connector: 'scraper',
-    searchUrl: (q) => `https://co.tiendasishop.com/search?q=${encodeURIComponent(q)}`
-  },
-  claro: {
-    domainId: 'tienda.claro.com.co',
-    name: 'Tienda Claro',
-    connector: 'scraper',
-    searchUrl: (q) => `https://tienda.claro.com.co/claro/catalogo?q=${encodeURIComponent(q)}`
-  }
-};
-
-const ALGOLIA_APP_ID = 'QX5IPS1B1Q';
-const ALGOLIA_API_KEY = 'ODNiNzFhOTg5MWEyNWYxZGIyMmMyODFjYjNkMWU3NjVhNjUzYzgzZWUwMjkwODI3NmM4MDliNTY4OTEzODc5NCZmaWx0ZXJzPWF2YWlsYWJsZUJ1eUJ1dE5vdFZpc2libGVfYm9vbGVhbiUzQWZhbHNl';
 
 const ELECTRO_KEYWORDS = [
   'televisor', 'televisores', 'tv', 'smart tv', 'nevera', 'neveras', 'refrigerador',
@@ -163,13 +69,19 @@ async function fetchVtexCandidates(marketCfg, searchTerms, query, limit) {
 
 async function fetchAlgoliaCandidates(marketCfg, searchTerms, query, limit) {
   try {
-    const algoliaUrl = `https://${ALGOLIA_APP_ID}-dsn.algolia.net/1/indexes/${marketCfg.algoliaIndex}/query`;
+    const { appId, apiKey, indexName, host } = marketCfg.connectorConfig || {};
+    if (!appId || !apiKey || !indexName) {
+      console.warn(`[Hunter] Configuración Algolia incompleta para ${marketCfg.domainId}`);
+      return [];
+    }
+
+    const algoliaUrl = `https://${appId}-dsn.algolia.net/1/indexes/${indexName}/query`;
     const res = await fetch(algoliaUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Algolia-Application-Id': ALGOLIA_APP_ID,
-        'X-Algolia-API-Key': ALGOLIA_API_KEY
+        'X-Algolia-Application-Id': appId,
+        'X-Algolia-API-Key': apiKey
       },
       body: JSON.stringify({ query: searchTerms, hitsPerPage: limit })
     });
@@ -178,6 +90,7 @@ async function fetchAlgoliaCandidates(marketCfg, searchTerms, query, limit) {
     const data = await res.json();
     if (!Array.isArray(data.hits) || !data.hits.length) return [];
 
+    const baseHost = host || `https://www.${marketCfg.domainId}`;
     return data.hits.slice(0, limit).map((hit, idx) => {
       const price = toSafeNumber(hit.lowestprice_double || hit.discountprice_double || hit.pricevalue_cop_double, 0);
       const origPrice = toSafeNumber(hit.baseprice_cop_string || hit.pricevalue_cop_double, price);
@@ -185,7 +98,7 @@ async function fetchAlgoliaCandidates(marketCfg, searchTerms, query, limit) {
         hit.percentagediscount_string,
         origPrice > price && origPrice > 0 ? Math.round(((origPrice - price) / origPrice) * 100) : 0
       );
-      const pUrl = hit.url_es_string ? `${marketCfg.host}${hit.url_es_string}` : `${marketCfg.host}/search?text=${encodeURIComponent(searchTerms)}`;
+      const pUrl = hit.url_es_string ? `${baseHost}${hit.url_es_string}` : marketCfg.searchUrl(searchTerms);
       const pImg = hit['img-750wx750h_string'] || hit['img-310wx310h_string'] || hit['img-1400wx1400h_string'] || null;
       const pName = hit.name_text_es || query;
       const pBrand = hit.brand_string || (Array.isArray(hit.brand_string_mv) ? hit.brand_string_mv[0] : hit.marca_text) || '';
@@ -215,7 +128,12 @@ async function fetchAlgoliaCandidates(marketCfg, searchTerms, query, limit) {
 
 async function fetchHomecenterCandidates(marketCfg, searchTerms, query, limit) {
   try {
-    const hcUrl = `https://www.homecenter.com.co/s/search/v1/soco?q=${encodeURIComponent(searchTerms)}&currentpage=1&priceGroup=10`;
+    const {
+      apiUrlTemplate = 'https://www.homecenter.com.co/s/search/v1/soco?q={{query}}&currentpage=1&priceGroup=10',
+      productUrlPrefix = 'https://www.homecenter.com.co/homecenter-co/product/'
+    } = marketCfg.connectorConfig || {};
+
+    const hcUrl = apiUrlTemplate.replace(/\{\{query\}\}/g, encodeURIComponent(searchTerms));
     const res = await fetch(hcUrl, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -238,7 +156,7 @@ async function fetchHomecenterCandidates(marketCfg, searchTerms, query, limit) {
       const discount = origPrice > price && origPrice > 0 ? Math.round(((origPrice - price) / origPrice) * 100) : 0;
       const pName = item.displayName || query;
       const pUrl = item.productId
-        ? `https://www.homecenter.com.co/homecenter-co/product/${item.productId}`
+        ? `${productUrlPrefix}${item.productId}`
         : marketCfg.searchUrl(searchTerms);
 
       const pay_options = {};
@@ -273,13 +191,14 @@ async function fetchHomecenterCandidates(marketCfg, searchTerms, query, limit) {
       };
     }).filter((c) => c.currentPrice > 0);
   } catch (err) {
-    console.warn('[Hunter] Error en conector directo de Homecenter:', err.message);
+    console.warn(`[Hunter] Error en conector directo de ${marketCfg.name}:`, err.message);
     return [];
   }
 }
 
 async function fetchScraperCandidates(marketCfg, searchTerms, query, limit) {
   const searchUrl = marketCfg.searchUrl(searchTerms);
+  if (!searchUrl) return [];
   console.log(`[Hunter] Buscando vía ScraperService en ${marketCfg.name}: ${searchUrl}`);
   try {
     const scrapeRes = await ScraperService.scrapeUrl(searchUrl, false, 'search', null, null, 'simple', { limit });
@@ -317,12 +236,18 @@ async function fetchScraperCandidates(marketCfg, searchTerms, query, limit) {
   }
 }
 
+const CONNECTOR_FETCHERS = {
+  vtex: fetchVtexCandidates,
+  algolia: fetchAlgoliaCandidates,
+  homecenter: fetchHomecenterCandidates,
+  scraper: fetchScraperCandidates
+};
+
 function enrichSearchTerms(query, input = {}) {
   const specs = input.specs || {};
   const variantSpecs = input.variantSpecs || {};
   let searchTerms = query;
 
-  // Extraer pulgadas únicamente para categorías de pantallas grandes (TVs / Monitores)
   const categoryNorm = String(input.category || '').toLowerCase();
   const isLargeScreenCategory = /(televisor|tv|monitor|proyector)/i.test(categoryNorm) || /(televisor|smart\s*tv|uhd|qled|oled|monitor)/i.test(query);
   const inchSpec = specs.tamano_pantalla || specs.pulgadas || (isLargeScreenCategory ? specs.pantalla : null) || input.tamano_pantalla;
@@ -335,7 +260,6 @@ function enrichSearchTerms(query, input = {}) {
     }
   }
 
-  // Si el producto tiene color en specs/variantSpecs y no está en el query, incluirlo
   const colorSpec = input.color || variantSpecs.color || specs.color || specs.Color || '';
   if (colorSpec && !new RegExp(`\\b${String(colorSpec).trim().split(/\s+/)[0]}\\b`, 'i').test(searchTerms)) {
     searchTerms = `${searchTerms} ${String(colorSpec).trim()}`;
@@ -429,22 +353,16 @@ class HunterService {
       };
 
       const promises = targetMarkets.map(async (marketKey) => {
-        const key = marketKey.toLowerCase().replace(/[^a-z]/g, '');
-        const marketCfg = MARKETPLACE_CONFIGS[key];
+        const marketCfg = await resolveMarketplace(marketKey);
         if (!marketCfg) return null;
 
-        console.log(`[Hunter] Ejecutando búsqueda live para ${key} con término "${searchTerms}"...`);
+        const key = marketCfg.hunterKey;
+        const connectorType = marketCfg.connector || 'scraper';
+        const fetcher = CONNECTOR_FETCHERS[connectorType] || fetchScraperCandidates;
+        const limitForStore = (connectorType === 'vtex' || connectorType === 'algolia') ? effectiveLimit : limitPerMarket;
 
-        let candidates = [];
-        if (marketCfg.connector === 'vtex') {
-          candidates = await fetchVtexCandidates(marketCfg, searchTerms, query, effectiveLimit);
-        } else if (marketCfg.connector === 'algolia') {
-          candidates = await fetchAlgoliaCandidates(marketCfg, searchTerms, query, effectiveLimit);
-        } else if (marketCfg.connector === 'homecenter') {
-          candidates = await fetchHomecenterCandidates(marketCfg, searchTerms, query, limitPerMarket);
-        } else {
-          candidates = await fetchScraperCandidates(marketCfg, searchTerms, query, limitPerMarket);
-        }
+        console.log(`[Hunter] Ejecutando búsqueda live para ${key} [${connectorType}/${marketCfg.source}] con término "${searchTerms}"...`);
+        const candidates = await fetcher(marketCfg, searchTerms, query, limitForStore);
 
         if (!candidates.length) return null;
 
@@ -642,4 +560,3 @@ class HunterService {
 }
 
 module.exports = new HunterService();
-module.exports.MARKETPLACE_CONFIGS = MARKETPLACE_CONFIGS;

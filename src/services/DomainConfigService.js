@@ -206,7 +206,11 @@ class DomainConfigService {
       typeService: configData.typeService || ['scraping'],
       status_service: configData.status_service || 'active',
       last_scrape_error: configData.last_scrape_error || null,
-      enabled: enabled !== undefined ? enabled : true
+      enabled: enabled !== undefined ? enabled : true,
+      ...(configData.hunterKey !== undefined ? { hunterKey: configData.hunterKey } : {}),
+      ...(configData.hunterName !== undefined ? { hunterName: configData.hunterName } : {}),
+      ...(configData.searchUrlTemplate !== undefined ? { searchUrlTemplate: configData.searchUrlTemplate } : {}),
+      ...(configData.hunterConnector !== undefined ? { hunterConnector: configData.hunterConnector } : {})
     };
 
     // Asegurar que scriptPatterns migre de la raíz a scraperConfig.detail si es necesario

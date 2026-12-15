@@ -102,6 +102,20 @@ class DomainRepository {
         status_service: configData.status_service || existing?.status_service || 'active',
         last_scrape_error: configData.last_scrape_error || existing?.last_scrape_error || null,
         last_error_type: configData.last_error_type || existing?.last_error_type || null,
+
+        // Configuración declarativa de Hunter IA por dominio
+        ...(configData.hunterKey !== undefined || existing?.hunterKey !== undefined
+          ? { hunterKey: configData.hunterKey !== undefined ? configData.hunterKey : existing.hunterKey }
+          : {}),
+        ...(configData.hunterName !== undefined || existing?.hunterName !== undefined
+          ? { hunterName: configData.hunterName !== undefined ? configData.hunterName : existing.hunterName }
+          : {}),
+        ...(configData.searchUrlTemplate !== undefined || existing?.searchUrlTemplate !== undefined
+          ? { searchUrlTemplate: configData.searchUrlTemplate !== undefined ? configData.searchUrlTemplate : existing.searchUrlTemplate }
+          : {}),
+        ...(configData.hunterConnector !== undefined || existing?.hunterConnector !== undefined
+          ? { hunterConnector: configData.hunterConnector !== undefined ? configData.hunterConnector : existing.hunterConnector }
+          : {}),
         
         createdAt: existing?.createdAt || nowColombiaISO(),
         updatedAt: nowColombiaISO()
