@@ -43,6 +43,19 @@ Cliente (scraperlab-web / Oferty / Clientes Externos)
    - [AI_PROMPT]    -> Matchers inteligentes y catalogación con Gemini.
    - [CONDITION]    -> Lógica de decisión: (var > 1) -> [onTrue] / [onFalse].
    - [API_REQUEST]  -> Sincronización con APIs internas (ej: Oferty) o Webhooks.
+   - [HUNTER_SCRAPING / HUNTER_VERIFY_VARIANTS] -> Motor unificado multi-marketplace (HunterService).
+
+1.1 ARQUITECTURA MODULAR & DECLARATIVA DE PIPELINES Y HUNTER:
+   - PipelineService.js actúa solo como orquestador puro (~300 líneas), delegando a:
+     * src/services/pipeline/TemplateEngine.js (resolución de {{...}} y expresiones)
+     * src/services/pipeline/NodeRegistry.js + nodes/* (handlers desacoplados por tipo de nodo)
+     * src/services/hunter/HunterService.js + MarketplaceConfigResolver.js
+   - Toda especificidad vive en DynamoDB (no en código):
+     * ScraperLab-Domains: hunterKey, hunterName, searchUrlTemplate y hunterConnector (algolia|vtex|homecenter|scraper).
+     * ScraperLab-Pipelines: cache ({ enabled, ttlMs }) y node.config.homology ({ threshold, openSearchThreshold }).
+   - HomologyMatcher.js aplica validación en 2 niveles:
+     * Estricto (descarte): color, almacenamiento, RAM, pulgadas, kilos/litros, serie CPU y edición.
+     * Flexible (penalización suave): panel (OLED/AMOLED equivalentes), Hz, conectividad secundaria y ausencia en título.
 
 2. PIPELINES COMO ORQUESTADORES DE RELACIONES (ScraperLab-Pipelines):
    Los pipelines no reimplementan la lógica, solo componen el flujo:

@@ -24,7 +24,20 @@ scraperlab-backend/
 │   │   ├── WhatsAppService.js          (Servicio de integración WhatsApp Cloud API de Meta multi-empresa)
 │   │   ├── BotTrainingService.js       (Pipeline de ingesta de URLs, limpieza y extracción semántica)
 │   │   ├── ScraperService.js           (Lógica de scraping principal)
-│   │   ├── PipelineService.js          (Orquestador de pipelines, hidratación nodeRef y evaluación de condiciones)
+│   │   ├── PipelineService.js          (Orquestador puro del grafo de nodos, trazas y caché declarativa por pipeline)
+│   │   ├── pipeline/
+│   │   │   ├── TemplateEngine.js       (Resolución de variables {{...}}, expresiones y branches condicionales)
+│   │   │   ├── PipelineCache.js        (Caché en memoria acotado con deduplicación in-flight)
+│   │   │   ├── NodeRegistry.js         (Registro central de handlers por tipo de nodo)
+│   │   │   └── nodes/
+│   │   │       ├── basicNodes.js       (TRIGGER, DATA_MAPPING, SAVE_RESULT)
+│   │   │       ├── aiPromptNode.js     (AI_PROMPT + inyección RAG de catálogo)
+│   │   │       ├── apiRequestNode.js   (API_REQUEST con auto-auth Oferty y query encoding)
+│   │   │       ├── conditionNode.js    (CONDITION por expresión o comparación histórica)
+│   │   │       └── scrapeNode.js       (SCRAPE_SEARCH, SCRAPE_DETAIL)
+│   │   ├── hunter/
+│   │   │   ├── HunterService.js        (Motor unificado de búsqueda multi-marketplace y verificación de variantes)
+│   │   │   └── MarketplaceConfigResolver.js (Resolución dinámica de tiendas y conectores desde DomainConfigService)
 │   │   ├── AIService.js                (Integración con Gemini AI para matching, prompts y telemetría exacta de tokens)
 │   │   ├── AIUsageService.js           (Tracking atómico de tokens por cliente/usuario/recurso y estimación de costos USD)
 │   │   ├── ProviderService.js          (Gestión de proveedores)
@@ -75,6 +88,7 @@ scraperlab-backend/
 │       ├── time.js                     (Utilidades de tiempo y zona horaria Colombia)
 │       ├── currency.js                 (Manejo de monedas y sanitización)
 │       ├── promptCompressor.js         (Compresión de contexto, deduplicación, tablas compactas y poda de historial)
+│       ├── HomologyMatcher.js          (Validación de homología en 2 niveles: estricto SKU + flexible specs secundarias)
 │       └── vtex.js                     (Selección de vendedor propio VTEX y extracción de pay_options desde teasers)
 ├── scripts/
 │   ├── createTableAnalytics.js         (Creación de tabla ScraperLab-Analytics con GSI SiteDayIndex y TTL)
@@ -92,6 +106,8 @@ scraperlab-backend/
 │   ├── ingest-caribe-partes.js         (Ingesta masiva normalizada de catálogos automotrices CSV a DynamoDB)
 │   ├── seed-domains-ktronix-ml.js      (Sincronización de configuraciones de scraping ScraperLabsApi para Ktronix y MercadoLibre)
 │   ├── migrate-domains-scraperlabsapi.js (Sincronización a ScraperLabsApi para mac-center, ishop y movistar)
+│   ├── syncHunterConnectors.js         (Sincronización declarativa de hunterConnector/hunterKey/searchUrlTemplate en Domains)
+│   ├── syncDeclarativePipelines.js     (Sincronización declarativa de cache y homology en pipelines de Hunter)
 │   └── seed-pipelines.js               (Semillas de pipelines legados)
 ├── docs/
 │   ├── guia-construccion-arquitectura-chatbots.md (Estándar y arquitectura completa para construcción de chatbots)
