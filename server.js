@@ -214,6 +214,8 @@ app.delete('/api/bots/:botId/products/:sku', verifyAuth, resolveTenant, botOpera
 app.get('/api/bots/:botId/orders', verifyAuth, resolveTenant, botOperationsHandler.listOrders);
 app.post('/api/bots/:botId/orders', verifyAuth, resolveTenant, botOperationsHandler.createOrder);
 app.put('/api/bots/:botId/orders/status', verifyAuth, resolveTenant, botOperationsHandler.updateOrderStatus);
+app.get('/api/bots/:botId/followups', verifyAuth, resolveTenant, botOperationsHandler.listFollowUps);
+app.delete('/api/bots/:botId/followups', verifyAuth, resolveTenant, botOperationsHandler.cancelFollowUp);
 
 app.get('/api/chat/sessions', verifyAuth, resolveTenant, chatHandler.getAllSessions);
 app.get('/api/chat/bots/:botId/sessions', verifyAuth, resolveTenant, chatHandler.getBotSessions);

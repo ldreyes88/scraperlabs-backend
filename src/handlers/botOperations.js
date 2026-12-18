@@ -384,3 +384,56 @@ exports.updateOrderStatus = async (req, res, next) => {
     next(error);
   }
 };
+
+/**
+ * GET /api/bots/:botId/followups
+ */
+exports.listFollowUps = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    await ensureBotAccess(req, botId);
+
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 100));
+    const items = await BotRecordRepository.listFollowUpsByBot(botId, limit);
+    const summary = {
+      total: items.length,
+      pending: items.filter((i) => i.status === 'pending').length,
+      sent: items.filter((i) => i.status === 'sent').length,
+      skipped: items.filter((i) => String(i.status || '').startsWith('skipped')).length,
+      failed: items.filter((i) => i.status === 'failed').length,
+      cancelled: items.filter((i) => i.status === 'cancelled').length
+    };
+    return res.json({ success: true, data: items, summary });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};
+
+/**
+ * DELETE /api/bots/:botId/followups
+ * Cancela un seguimiento pendiente (lo retira de FOLLOWUP#PENDING y deja registro como cancelled).
+ */
+exports.cancelFollowUp = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    await ensureBotAccess(req, botId);
+
+    const sk = req.body?.sk || req.query?.sk;
+    if (!sk) {
+      return res.status(400).json({ success: false, message: 'El parámetro sk es obligatorio' });
+    }
+
+    const updated = await BotRecordRepository.markFollowUpDone(botId, sk, 'cancelled', {
+      note: 'Cancelado manualmente desde panel admin'
+    });
+    return res.json({ success: true, message: 'Seguimiento cancelado', data: updated });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    next(error);
+  }
+};

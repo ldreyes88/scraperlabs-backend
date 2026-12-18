@@ -698,6 +698,31 @@ class BotRecordRepository {
   }
 
   /**
+   * Lista todos los seguimientos (pendientes, enviados, omitidos, fallidos) de un bot.
+   */
+  static async listFollowUpsByBot(botId, limit = 100) {
+    const result = await dynamoDB.send(
+      new QueryCommand({
+        TableName: TABLES.BOT_RECORDS,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: {
+          ':pk': this.followUpPk(botId)
+        },
+        Limit: limit
+      })
+    );
+    const items = result.Items || [];
+    // Ordenar: primero los pendientes (próximo a vencer primero), luego historial por fecha desc
+    return items.sort((a, b) => {
+      const aPending = a.status === 'pending' ? 0 : 1;
+      const bPending = b.status === 'pending' ? 0 : 1;
+      if (aPending !== bPending) return aPending - bPending;
+      if (aPending === 0) return String(a.dueAt || '').localeCompare(String(b.dueAt || ''));
+      return String(b.updatedAt || b.dueAt || '').localeCompare(String(a.updatedAt || a.dueAt || ''));
+    });
+  }
+
+  /**
    * Marca un seguimiento como enviado/omitido y lo retira del índice FOLLOWUP#PENDING.
    */
   static async markFollowUpDone(botId, sk, status = 'sent', meta = {}) {
