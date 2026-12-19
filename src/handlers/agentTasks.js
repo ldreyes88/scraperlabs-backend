@@ -3,8 +3,10 @@ const AgentTaskRepository = require('../repositories/AgentTaskRepository');
 
 // Flujo de etapas:
 // ideation (PO) -> architecture (Arquitecto) -> [Aprobación Humana 1]
-// -> coding (Nodo Residencial M4 / Antigravity) -> testing (QA)
-// -> ready_for_prod -> [Aprobación Humana 2 -> deploy en Nodo M4] -> deployed
+// -> coding (Híbrido: Antigravity M4 | Amazon Ergo M4 | Amazon Ergo Cloud GitHub Actions)
+// -> testing (QA) -> ready_for_prod -> [Aprobación Humana 2 -> deploy] -> deployed
+
+const VALID_ENGINES = ['antigravity-m4', 'ergo-m4', 'ergo-cloud'];
 
 async function sendTelegramNotice(text) {
   const token = process.env.TELEGRAM_NOTICE_TOKEN;
@@ -34,6 +36,42 @@ function escapeHtml(value = '') {
     .replace(/>/g, '&gt;');
 }
 
+async function dispatchGithubErgoWorkflow(task, action = 'develop') {
+  const token = process.env.GITHUB_AGENT_TOKEN;
+  const owner = process.env.GITHUB_OWNER || 'ldreyes88';
+  const workflowRepo = process.env.GITHUB_AGENT_WORKFLOW_REPO || 'scraperlabs-backend';
+  const workflowFile = process.env.GITHUB_AGENT_WORKFLOW_FILE || 'ergo-cloud-agent.yml';
+  const ref = process.env.GITHUB_AGENT_WORKFLOW_REF || 'master';
+
+  if (!token) {
+    throw new Error(
+      'Falta configurar GITHUB_AGENT_TOKEN en scraperlabs-backend para ejecutar Amazon Ergo Cloud (GitHub Actions).'
+    );
+  }
+
+  const url = `https://api.github.com/repos/${owner}/${workflowRepo}/actions/workflows/${workflowFile}/dispatches`;
+  await axios.post(
+    url,
+    {
+      ref,
+      inputs: {
+        task_id: task.taskId,
+        action: String(action),
+        project: task.project || 'oferty',
+        repo_target: task.repoTarget || 'web'
+      }
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28'
+      },
+      timeout: 12000
+    }
+  );
+}
+
 exports.getAllTasks = async (req, res, next) => {
   try {
     const { project, status } = req.query;
@@ -51,6 +89,7 @@ exports.getAllTasks = async (req, res, next) => {
       success: true,
       data: tasks,
       nodes,
+      cloudConfigured: Boolean(process.env.GITHUB_AGENT_TOKEN),
       total: tasks.length
     });
   } catch (error) {
@@ -64,7 +103,8 @@ exports.getNodeStatus = async (req, res, next) => {
     res.json({
       success: true,
       data: nodes,
-      primaryNode: nodes[0] || null
+      primaryNode: nodes[0] || null,
+      cloudConfigured: Boolean(process.env.GITHUB_AGENT_TOKEN)
     });
   } catch (error) {
     next(error);
@@ -86,14 +126,21 @@ exports.nodeHeartbeat = async (req, res, next) => {
 exports.getNextQueuedTask = async (req, res, next) => {
   try {
     const projectsParam = req.query.projects;
+    const enginesParam = req.query.engines;
     const projects = projectsParam
       ? String(projectsParam)
           .split(',')
           .map((p) => p.trim())
           .filter(Boolean)
       : [];
+    const engines = enginesParam
+      ? String(enginesParam)
+          .split(',')
+          .map((e) => e.trim())
+          .filter(Boolean)
+      : ['antigravity-m4', 'ergo-m4'];
 
-    const nextTask = await AgentTaskRepository.getNextQueuedTask(projects);
+    const nextTask = await AgentTaskRepository.getNextQueuedTask(projects, engines);
     res.json({
       success: true,
       data: nextTask
@@ -124,7 +171,7 @@ exports.getTaskById = async (req, res, next) => {
 
 exports.createTask = async (req, res, next) => {
   try {
-    const { title, project, description, priority, repoTarget } = req.body;
+    const { title, project, description, priority, repoTarget, executionEngine } = req.body;
     if (!title || !String(title).trim()) {
       return res.status(400).json({
         success: false,
@@ -132,10 +179,13 @@ exports.createTask = async (req, res, next) => {
       });
     }
 
+    const engine = VALID_ENGINES.includes(executionEngine) ? executionEngine : 'antigravity-m4';
+
     const task = await AgentTaskRepository.create({
       title: String(title).trim(),
       project: project || 'oferty',
-      repoTarget: repoTarget || null,
+      repoTarget: repoTarget || 'web',
+      executionEngine: engine,
       description: description ? String(description).trim() : '',
       priority: priority || 'medium',
       status: 'ideation',
@@ -169,7 +219,7 @@ exports.updateTask = async (req, res, next) => {
 exports.queueTaskExecution = async (req, res, next) => {
   try {
     const { taskId } = req.params;
-    const { action = 'develop' } = req.body || {};
+    const { action = 'develop', executionEngine } = req.body || {};
     const task = await AgentTaskRepository.getById(taskId);
 
     if (!task) {
@@ -182,11 +232,23 @@ exports.queueTaskExecution = async (req, res, next) => {
     if (task.executionStatus === 'running') {
       return res.status(409).json({
         success: false,
-        message: 'Esta tarea ya se está ejecutando en el Nodo M4'
+        message: 'Esta tarea ya se está ejecutando'
       });
     }
 
+    const targetEngine = VALID_ENGINES.includes(executionEngine)
+      ? executionEngine
+      : task.executionEngine || 'antigravity-m4';
+
+    const targetLabel =
+      targetEngine === 'ergo-cloud'
+        ? 'Amazon Ergo Cloud (GitHub Actions)'
+        : targetEngine === 'ergo-m4'
+        ? 'Amazon Ergo en Nodo Mac M4'
+        : 'Antigravity en Nodo Mac M4';
+
     const updated = await AgentTaskRepository.update(taskId, {
+      executionEngine: targetEngine,
       executionStatus: 'queued',
       requestedAction: action,
       lastError: null,
@@ -194,16 +256,39 @@ exports.queueTaskExecution = async (req, res, next) => {
         {
           timestamp: new Date().toISOString(),
           level: 'info',
-          message: `Orden '${action}' encolada para Nodo Residencial Mac M4`
+          message: `Orden '${action}' encolada para ${targetLabel}`
         }
       ],
-      actionNote: `Encolada acción '${action}' para Nodo M4`
+      actionNote: `Encolada acción '${action}' (${targetLabel})`
     });
+
+    // Si el motor es 100% Nube (ergo-cloud), disparar GitHub Actions inmediatamente
+    if (targetEngine === 'ergo-cloud') {
+      try {
+        await dispatchGithubErgoWorkflow(updated, action);
+        await AgentTaskRepository.appendLog(
+          taskId,
+          '☁️ Workflow de GitHub Actions disparado con Amazon Ergo-1.0 (Bedrock).',
+          'info'
+        );
+      } catch (dispatchError) {
+        await AgentTaskRepository.update(taskId, {
+          executionStatus: 'failed',
+          requestedAction: null,
+          lastError: dispatchError.message,
+          actionNote: 'Error al disparar GitHub Actions (Ergo Cloud)'
+        });
+        return res.status(502).json({
+          success: false,
+          message: dispatchError.message
+        });
+      }
+    }
 
     res.json({
       success: true,
       data: updated,
-      message: `Tarea encolada para el Nodo Residencial Mac M4 (${action})`
+      message: `Tarea encolada para ${targetLabel}`
     });
   } catch (error) {
     next(error);
@@ -264,6 +349,8 @@ exports.reportTaskResult = async (req, res, next) => {
       lintStatus,
       buildStatus,
       prUrl,
+      tokenUsage,
+      estimatedCostUsd,
       errorMessage,
       nodeId = 'mac-m4'
     } = req.body || {};
@@ -284,7 +371,11 @@ exports.reportTaskResult = async (req, res, next) => {
       ...(Array.isArray(changedFiles) ? { changedFiles } : {}),
       ...(lintStatus ? { lintStatus } : {}),
       ...(buildStatus ? { buildStatus } : {}),
-      ...(prUrl ? { prUrl } : {})
+      ...(prUrl ? { prUrl } : {}),
+      ...(tokenUsage ? { tokenUsage } : {}),
+      ...(estimatedCostUsd !== undefined && estimatedCostUsd !== null
+        ? { estimatedCostUsd: Number(estimatedCostUsd) }
+        : {})
     };
 
     let nextStatus = task.status;
@@ -300,31 +391,45 @@ exports.reportTaskResult = async (req, res, next) => {
       executionStatus: success ? 'completed' : 'failed',
       requestedAction: null,
       assignedNodeId: nodeId,
-      lastError: success ? null : (errorMessage || 'Error en ejecución del Nodo M4'),
+      lastError: success ? null : (errorMessage || 'Error en ejecución del agente'),
       artifacts: nextArtifacts,
       actionNote: success
-        ? `Nodo ${nodeId} completó '${action}' exitosamente`
-        : `Nodo ${nodeId} reportó fallo en '${action}'`,
+        ? `${nodeId} completó '${action}' exitosamente`
+        : `${nodeId} reportó fallo en '${action}'`,
       note: success ? (summary || '') : (errorMessage || '')
     });
 
-    // Notificar por Telegram (no bloqueante para la respuesta)
+    // Notificar por Telegram
     const icon = success ? (action === 'deploy' ? '🚀' : '✅') : '❌';
-    const actionLabel = action === 'deploy' ? 'Despliegue a Producción' : 'Desarrollo Antigravity';
-    const filesInfo = Array.isArray(changedFiles) && changedFiles.length > 0
-      ? `\n📁 Archivos: ${escapeHtml(changedFiles.slice(0, 5).join(', '))}`
-      : '';
+    const actionLabel = action === 'deploy' ? 'Despliegue a Producción' : 'Desarrollo completado';
+    const engineLabel =
+      task.executionEngine === 'ergo-cloud'
+        ? 'Amazon Ergo Cloud'
+        : task.executionEngine === 'ergo-m4'
+        ? 'Amazon Ergo (Mac M4)'
+        : 'Antigravity (Mac M4)';
+    const filesInfo =
+      Array.isArray(changedFiles) && changedFiles.length > 0
+        ? `\n📁 Archivos: ${escapeHtml(changedFiles.slice(0, 5).join(', '))}`
+        : '';
     const branchInfo = branch ? `\n🌿 Rama: <code>${escapeHtml(branch)}</code>` : '';
+    const costInfo =
+      estimatedCostUsd !== undefined && estimatedCostUsd !== null
+        ? `\n💰 Costo est.: $${Number(estimatedCostUsd).toFixed(4)} USD`
+        : '';
+    const prInfo = prUrl ? `\n🔀 PR: ${escapeHtml(prUrl)}` : '';
     const detailInfo = success
       ? `\n📝 ${escapeHtml(summary || 'Cambios listos para revisión en QA.')}`
       : `\n⚠️ Error: ${escapeHtml(errorMessage || 'Revisar logs en el backlog.')}`;
 
     await sendTelegramNotice(
-      `${icon} <b>Nodo M4 — ${actionLabel}</b>\n` +
+      `${icon} <b>${escapeHtml(engineLabel)} — ${actionLabel}</b>\n` +
         `🏷️ Proyecto: <b>${escapeHtml((task.project || '').toUpperCase())}</b>\n` +
         `📌 Tarea: ${escapeHtml(task.title)}` +
         branchInfo +
         filesInfo +
+        costInfo +
+        prInfo +
         detailInfo +
         `\n\n🔗 https://scraperlabs.com.co/admin/backlog`
     );
@@ -390,7 +495,7 @@ exports.advanceTaskStage = async (req, res, next) => {
           return res.status(400).json({
             success: false,
             message:
-              'Espera a que el Nodo M4 (Antigravity) termine de programar y registre los cambios antes de pasar a QA.'
+              'Espera a que el agente (Mac M4 o Ergo Cloud) termine de programar y registre los cambios antes de pasar a QA.'
           });
         }
         nextStatus = 'testing';
@@ -412,7 +517,6 @@ exports.advanceTaskStage = async (req, res, next) => {
             executionStatus = 'completed';
             requestedAction = null;
           } else {
-            // Encolar merge/push/deploy en el Nodo Residencial M4
             nextStatus = 'ready_for_prod';
             nextAgent = 'release_agent';
             executionStatus = 'queued';
@@ -441,12 +545,29 @@ exports.advanceTaskStage = async (req, res, next) => {
       note: req.body?.note || ''
     });
 
+    // Si es deploy en modo Ergo Cloud, disparar el workflow de merge en GitHub Actions
+    if (requestedAction === 'deploy' && updated.executionEngine === 'ergo-cloud') {
+      try {
+        await dispatchGithubErgoWorkflow(updated, 'deploy');
+      } catch (dispatchError) {
+        await AgentTaskRepository.update(taskId, {
+          executionStatus: 'failed',
+          requestedAction: null,
+          lastError: dispatchError.message
+        });
+        return res.status(502).json({
+          success: false,
+          message: dispatchError.message
+        });
+      }
+    }
+
     res.json({
       success: true,
       data: updated,
       message:
         requestedAction === 'deploy'
-          ? 'Despliegue encolado para el Nodo Residencial M4'
+          ? `Despliegue encolado (${updated.executionEngine})`
           : `Tarea avanzada a la etapa: ${nextStatus}`
     });
   } catch (error) {

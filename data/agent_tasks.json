@@ -1,5 +1,95 @@
 [
   {
+    "taskId": "task_1796789326010_fv5gj",
+    "entityType": "task",
+    "title": "Escala 50+ bots: GSI whatsappPhoneNumberId-index y cobro recurrente Wompi/Stripe",
+    "project": "scraperlabs",
+    "repoTarget": null,
+    "executionEngine": "antigravity-m4",
+    "description": "Cuando se superen ~50 bots activos en WhatsApp: 1) Agregar GSI whatsappPhoneNumberId-index en ScraperLab-Bots para enrutamiento O(1) del webhook sin Scan. 2) Conectar pasarela de cobro recurrente (Wompi/Stripe) para actualizar automáticamente planLimits (maxBots, maxPipelines) por usuario.",
+    "status": "ideation",
+    "currentAgent": "po_agent",
+    "priority": "low",
+    "executionStatus": "idle",
+    "requestedAction": null,
+    "assignedNodeId": null,
+    "lastError": null,
+    "executionLogs": [],
+    "artifacts": {
+      "spec": null,
+      "architecture": null,
+      "branch": null,
+      "diff": null,
+      "changedFiles": [],
+      "lintStatus": null,
+      "buildStatus": null,
+      "summary": null,
+      "tests": null,
+      "prUrl": null,
+      "tokenUsage": null,
+      "estimatedCostUsd": null
+    },
+    "approvals": {
+      "architectureApproved": false,
+      "deployApproved": false
+    },
+    "history": [
+      {
+        "timestamp": "2026-12-08T23:08:46-05:00",
+        "agent": "po_agent",
+        "action": "created",
+        "note": "Tarea creada en el backlog"
+      }
+    ],
+    "createdAt": "2026-12-08T23:08:46-05:00",
+    "updatedAt": "2026-12-08T23:08:46-05:00"
+  },
+  {
+    "taskId": "task_1796789325576_m7qco",
+    "entityType": "task",
+    "title": "Crear y aprobar plantilla Meta WhatsApp para recordatorio a 30 días",
+    "project": "scraperlabs",
+    "repoTarget": null,
+    "executionEngine": "antigravity-m4",
+    "description": "Crear y aprobar 1 plantilla en Meta Business Manager para activar el recordatorio de recompra/mantenimiento a 30 días (variables: {{1}} nombre, {{2}} negocio, {{3}} último servicio) y registrar el nombre de la plantilla en /admin/bots/[botId]/manage.",
+    "status": "ideation",
+    "currentAgent": "po_agent",
+    "priority": "medium",
+    "executionStatus": "idle",
+    "requestedAction": null,
+    "assignedNodeId": null,
+    "lastError": null,
+    "executionLogs": [],
+    "artifacts": {
+      "spec": null,
+      "architecture": null,
+      "branch": null,
+      "diff": null,
+      "changedFiles": [],
+      "lintStatus": null,
+      "buildStatus": null,
+      "summary": null,
+      "tests": null,
+      "prUrl": null,
+      "tokenUsage": null,
+      "estimatedCostUsd": null
+    },
+    "approvals": {
+      "architectureApproved": false,
+      "deployApproved": false
+    },
+    "history": [
+      {
+        "timestamp": "2026-12-08T23:08:45-05:00",
+        "agent": "po_agent",
+        "action": "created",
+        "note": "Tarea creada en el backlog"
+      }
+    ],
+    "createdAt": "2026-12-08T23:08:45-05:00",
+    "updatedAt": "2026-12-08T23:08:45-05:00"
+  },
+  {
     "taskId": "task_1796171858405_quc0n",
     "title": "Quitemos este texto \"CRUD de marketplaces globales desde la consola React\"",
     "project": "oferty",

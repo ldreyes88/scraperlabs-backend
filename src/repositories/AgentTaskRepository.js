@@ -121,6 +121,7 @@ class AgentTaskRepository {
       title: taskData.title,
       project: taskData.project || 'oferty',
       repoTarget: taskData.repoTarget || null,
+      executionEngine: taskData.executionEngine || 'antigravity-m4', // antigravity-m4 | ergo-m4 | ergo-cloud
       description: taskData.description || '',
       status: taskData.status || 'ideation',
       currentAgent: taskData.currentAgent || 'po_agent',
@@ -140,7 +141,9 @@ class AgentTaskRepository {
         buildStatus: null,
         summary: null,
         tests: null,
-        prUrl: null
+        prUrl: null,
+        tokenUsage: null,
+        estimatedCostUsd: null
       },
       approvals: taskData.approvals || {
         architectureApproved: false,
@@ -279,11 +282,15 @@ class AgentTaskRepository {
     return this.update(taskId, { executionLogs: trimmedLogs });
   }
 
-  static async getNextQueuedTask(projects = []) {
+  static async getNextQueuedTask(projects = [], engines = ['antigravity-m4', 'ergo-m4']) {
     const tasks = await this.getAll();
     const queued = tasks
       .filter((t) => {
         if (t.executionStatus !== 'queued') return false;
+        const taskEngine = t.executionEngine || 'antigravity-m4';
+        if (Array.isArray(engines) && engines.length > 0 && !engines.includes(taskEngine)) {
+          return false;
+        }
         if (Array.isArray(projects) && projects.length > 0) {
           return projects.includes(t.project);
         }

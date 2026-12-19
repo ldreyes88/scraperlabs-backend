@@ -8,6 +8,7 @@ scraperlab-backend/
 │   │   ├── bots.js                     (CRUD de bots, entrenamiento de conocimiento y config pública)
 │   │   ├── chat.js                     (Endpoints conversacionales, captura de leads y sesiones)
 │   │   ├── whatsapp.js                 (Webhooks verificación/recepción de WhatsApp Cloud API y envío manual)
+│   │   ├── emails.js                   (Email Hub Multi-Marca: envío individual/batch, supresiones y webhook SNS de SES)
 │   │   ├── scraper.js                  (Endpoints de scraping)
 │   │   ├── providers.js                (CRUD de proveedores)
 │   │   ├── domains.js                  (CRUD de dominios/configuraciones)
@@ -22,6 +23,7 @@ scraperlab-backend/
 │   │   ├── AnalyticsService.js         (Motor de analítica multi-tenant, deduplicación y agregación atómica)
 │   │   ├── AgentOrchestratorService.js (Orquestador multi-agente: Router, RAG, Lead Qualifier, Handoff)
 │   │   ├── WhatsAppService.js          (Servicio de integración WhatsApp Cloud API de Meta multi-empresa)
+│   │   ├── EmailService.js             (Email Hub Multi-Marca para Oferty, Influenty y ScraperLabs con supresión y fallback)
 │   │   ├── BotTrainingService.js       (Pipeline de ingesta de URLs, limpieza y extracción semántica)
 │   │   ├── ScraperService.js           (Lógica de scraping principal)
 │   │   ├── PipelineService.js          (Orquestador puro del grafo de nodos, trazas y caché declarativa por pipeline)
@@ -34,7 +36,8 @@ scraperlab-backend/
 │   │   │       ├── aiPromptNode.js     (AI_PROMPT + inyección RAG de catálogo)
 │   │   │       ├── apiRequestNode.js   (API_REQUEST con auto-auth Oferty y query encoding)
 │   │   │       ├── conditionNode.js    (CONDITION por expresión o comparación histórica)
-│   │   │       └── scrapeNode.js       (SCRAPE_SEARCH, SCRAPE_DETAIL)
+│   │   │       ├── scrapeNode.js       (SCRAPE_SEARCH, SCRAPE_DETAIL)
+│   │   │       └── notificationNode.js (SEND_EMAIL y DISPATCH_NOTIFICATION multicanal: Email, Telegram, Webhook)
 │   │   ├── hunter/
 │   │   │   ├── HunterService.js        (Motor unificado de búsqueda multi-marketplace y verificación de variantes)
 │   │   │   └── MarketplaceConfigResolver.js (Resolución dinámica de tiendas y conectores desde DomainConfigService)
@@ -58,7 +61,8 @@ scraperlab-backend/
 │   │   ├── ClientRepository.js         (Acceso a Clients table)
 │   │   ├── UserRepository.js           (Acceso a Users table)
 │   │   ├── ProcessRepository.js        (Acceso a Process table)
-│   │   └── ProcessDetailRepository.js  (Acceso a ProcessDetail table)
+│   │   │   ├── ProcessDetailRepository.js  (Acceso a ProcessDetail table)
+│   │   └── EmailSuppressionRepository.js (Lista de supresión global/por marca para rebotes, quejas y desuscripciones)
 │   ├── strategies/
 │   │   ├── BaseStrategy.js             (Clase base para providers)
 │   │   ├── ScraperAPIStrategy.js       (Implementación ScraperAPI)
@@ -73,12 +77,22 @@ scraperlab-backend/
 │   │   │   ├── AnthropicStrategy.js    (Anthropic Claude con cache_control ephemeral hasta 90% ahorro)
 │   │   │   ├── BedrockStrategy.js      (AWS Bedrock Converse API: Amazon Ergo-1.0, Nova y Claude)
 │   │   │   └── AIStrategyFactory.js    (Enrutador multi-proveedor por modelo o configuración)
+│   │   ├── email/
+│   │   │   ├── BaseEmailStrategy.js    (Contrato base multi-proveedor de correo)
+│   │   │   ├── SesEmailStrategy.js     (AWS SES v2 con IAM Role, Configuration Sets y List-Unsubscribe)
+│   │   │   ├── ResendEmailStrategy.js  (Resend API como proveedor alternativo o fallback)
+│   │   │   └── EmailStrategyFactory.js (Factory configurable para cambiar proveedor sin tocar código)
 │   │   └── domain/
 │   │       ├── BaseDomainStrategy.js   (Clase base para dominios)
 │   │       ├── GenericDynamicStrategy.js (Estrategia dinámica genérica)
 │   │       ├── FalabellaStrategy.js    (Scraping Falabella)
 │   │       ├── ExitoStrategy.js        (Scraping Éxito)
 │   │       └── MercadoLibreStrategy.js (Scraping MercadoLibre)
+│   ├── templates/
+│   │   └── email/
+│   │       ├── brands.js               (Perfiles de marca: Oferty, Influenty, ScraperLabs)
+│   │       ├── baseLayout.js           (Layout HTML responsivo inlined compatible con Gmail/Outlook/Apple Mail)
+│   │       └── templates.js            (Plantillas: oferty-price-drop, influenty-campaign, scraperlabs-alert, generic)
 │   ├── middleware/
 │   │   ├── auth.js                     (Verificación de token JWT y API Keys por cliente)
 │   │   └── errorHandler.js             (Manejo global de errores)
@@ -92,6 +106,7 @@ scraperlab-backend/
 │       └── vtex.js                     (Selección de vendedor propio VTEX y extracción de pay_options desde teasers)
 ├── scripts/
 │   ├── createTableAnalytics.js         (Creación de tabla ScraperLab-Analytics con GSI SiteDayIndex y TTL)
+│   ├── createEmailSuppressionTable.js  (Creación de tabla ScraperLab-EmailSuppression en DynamoDB)
 │   ├── migrateAnalyticsFromUsers.js    (Migración de registros AGG#/DIM#/DEDUP# desde ScraperLab-Users a ScraperLab-Analytics)
 │   ├── createTableBotTables.js         (Creación de tablas ScraperLab-Bots, BotKnowledge, ChatSessions)
 │   ├── seed-bot-builder-pipeline.js    (Semilla del pipeline y nodos de auto-entrenamiento de bots)

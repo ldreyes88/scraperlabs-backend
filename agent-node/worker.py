@@ -268,8 +268,22 @@ async def handle_develop(client: httpx.AsyncClient, task: Dict[str, Any]) -> Non
     await post_log(client, task_id, f"🌿 Preparando worktree aislado ({branch_name}) en {repo_name}...")
     create_isolated_worktree(repo_path, branch_name, worktree_path)
 
-    # Ejecutar Antigravity real
-    agent_summary = await run_antigravity_agent(client, task, worktree_path, repo_name)
+    # Elegir motor de ejecución según la tarea (híbrido: Antigravity SDK vs Amazon Ergo-1.0 Bedrock)
+    engine = task.get("executionEngine") or "antigravity-m4"
+    token_usage = None
+    estimated_cost_usd = None
+
+    if engine == "ergo-m4":
+        from ergo_agent import run_ergo_bedrock_agent
+
+        async def log_cb(msg: str, level: str = "info") -> None:
+            await post_log(client, task_id, msg, level)
+
+        agent_summary, metrics = await run_ergo_bedrock_agent(task, worktree_path, repo_name, on_log=log_cb)
+        token_usage = metrics.get("tokenUsage")
+        estimated_cost_usd = metrics.get("estimatedCostUsd")
+    else:
+        agent_summary = await run_antigravity_agent(client, task, worktree_path, repo_name)
 
     # Verificar cambios git
     _, status_out, _ = run_shell(["git", "status", "--porcelain"], cwd=worktree_path)
@@ -330,6 +344,8 @@ async def handle_develop(client: httpx.AsyncClient, task: Dict[str, Any]) -> Non
             "changedFiles": changed_files,
             "lintStatus": lint_status or "N/A",
             "buildStatus": build_status or "N/A",
+            "tokenUsage": token_usage,
+            "estimatedCostUsd": estimated_cost_usd,
         },
         timeout=20.0,
     )
@@ -422,7 +438,10 @@ async def polling_loop(client: httpx.AsyncClient) -> None:
             res = await client.get(
                 f"{API_URL}/api/agent-tasks/node/next",
                 headers=api_headers(),
-                params={"projects": "oferty,influenty,scraperlabs"},
+                params={
+                    "projects": "oferty,influenty,scraperlabs",
+                    "engines": "antigravity-m4,ergo-m4",
+                },
                 timeout=15.0,
             )
             if res.status_code == 200:

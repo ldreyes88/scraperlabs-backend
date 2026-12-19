@@ -38,6 +38,7 @@ provider:
     CARIBE_PARTES_PRODUCTS_TABLE_NAME: ScraperLab-Products-CaribePartes
     AGENT_TASKS_TABLE_NAME: ScraperLab-AgentTasks
     ANALYTICS_TABLE_NAME: ScraperLab-Analytics
+    EMAIL_SUPPRESSION_TABLE_NAME: ScraperLab-EmailSuppression
     NODE_ENV: ${self:custom.stages.${self:provider.stage}.nodeEnv, 'production'}
     STAGE: ${self:provider.stage}
     
@@ -80,6 +81,18 @@ provider:
     WHATSAPP_ACCESS_TOKEN: ${env:WHATSAPP_ACCESS_TOKEN, ''}
     WHATSAPP_VERIFY_TOKEN: ${env:WHATSAPP_VERIFY_TOKEN, 'scraperlabs_whatsapp_verify_token'}
     WHATSAPP_DEFAULT_RECIPIENT: ${env:WHATSAPP_DEFAULT_RECIPIENT, ''}
+
+    # Email Hub Multi-Marca (AWS SES v2 / Resend)
+    DEFAULT_EMAIL_PROVIDER: ${env:DEFAULT_EMAIL_PROVIDER, 'ses'}
+    EMAIL_FALLBACK_PROVIDER: ${env:EMAIL_FALLBACK_PROVIDER, ''}
+    SES_REGION: ${env:SES_REGION, 'us-east-1'}
+    RESEND_API_KEY: ${env:RESEND_API_KEY, ''}
+    OFERTY_EMAIL_FROM: ${env:OFERTY_EMAIL_FROM, 'alertas@mail.oferty.com.co'}
+    INFLUENTY_EMAIL_FROM: ${env:INFLUENTY_EMAIL_FROM, 'hola@mail.influenty.com'}
+    SCRAPERLABS_EMAIL_FROM: ${env:SCRAPERLABS_EMAIL_FROM, 'notificaciones@mail.scraperlabs.com.co'}
+    SES_CONFIG_SET_OFERTY: ${env:SES_CONFIG_SET_OFERTY, ''}
+    SES_CONFIG_SET_INFLUENTY: ${env:SES_CONFIG_SET_INFLUENTY, ''}
+    SES_CONFIG_SET_SCRAPERLABS: ${env:SES_CONFIG_SET_SCRAPERLABS, ''}
   
   iamRoleStatements:
   - Effect: Allow
@@ -130,6 +143,14 @@ provider:
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.AGENT_TASKS_TABLE_NAME}/index/*
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.ANALYTICS_TABLE_NAME}
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.ANALYTICS_TABLE_NAME}/index/*
+      - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.EMAIL_SUPPRESSION_TABLE_NAME}
+      - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.EMAIL_SUPPRESSION_TABLE_NAME}/index/*
+  - Effect: Allow
+    Action:
+      - ses:SendEmail
+      - ses:SendRawEmail
+    Resource:
+      - '*'
   - Effect: Allow
     Action:
       - bedrock:InvokeModel

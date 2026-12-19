@@ -32,7 +32,8 @@ const TABLES = {
   CARIBE_PARTES_PRODUCTS: process.env.CARIBE_PARTES_PRODUCTS_TABLE_NAME || 'ScraperLab-Products-CaribePartes',
   OFERTY_USERS: process.env.OFERTY_USERS_TABLE_NAME || 'Oferty-Users',
   AGENT_TASKS: process.env.AGENT_TASKS_TABLE_NAME || 'ScraperLab-AgentTasks',
-  ANALYTICS: process.env.ANALYTICS_TABLE_NAME || 'ScraperLab-Analytics'
+  ANALYTICS: process.env.ANALYTICS_TABLE_NAME || 'ScraperLab-Analytics',
+  EMAIL_SUPPRESSION: process.env.EMAIL_SUPPRESSION_TABLE_NAME || 'ScraperLab-EmailSuppression'
 };
 
 module.exports = { dynamoDB, TABLES };

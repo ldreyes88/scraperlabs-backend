@@ -8,6 +8,7 @@ const { handleAIPrompt } = require('./nodes/aiPromptNode');
 const { handleApiRequest } = require('./nodes/apiRequestNode');
 const { handleCondition } = require('./nodes/conditionNode');
 const { handleScrapeSearch, handleScrapeDetail } = require('./nodes/scrapeNode');
+const { handleSendEmail, handleDispatchNotification } = require('./nodes/notificationNode');
 const HunterService = require('../hunter/HunterService');
 
 const NODE_HANDLERS = {
@@ -19,6 +20,8 @@ const NODE_HANDLERS = {
   SAVE_RESULT: handleSaveResult,
   API_REQUEST: handleApiRequest,
   CONDITION: handleCondition,
+  SEND_EMAIL: handleSendEmail,
+  DISPATCH_NOTIFICATION: handleDispatchNotification,
   HUNTER_SCRAPING: (node, state) => HunterService.runHunterSearch(node, state),
   LIVE_HUNTER_SEARCH: (node, state) => HunterService.runHunterSearch(node, state),
   HUNTER_VERIFY_VARIANTS: (node, state) => HunterService.verifyVariants(node, state)

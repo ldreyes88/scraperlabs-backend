@@ -24,6 +24,7 @@ const aiEnrichHandler = require('./src/handlers/ai-enrich');
 const agentTasksHandler = require('./src/handlers/agentTasks');
 const analyticsHandler = require('./src/handlers/analytics');
 const aiUsageHandler = require('./src/handlers/aiUsage');
+const emailsHandler = require('./src/handlers/emails');
 
 const app = express();
 
@@ -60,6 +61,7 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 app.use(express.json({ limit: '10mb' }));
+app.use(express.text({ type: 'text/plain', limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // Health check
@@ -187,6 +189,16 @@ app.post('/api/whatsapp/webhook', whatsappHandler.handleWebhook);
 app.get('/api/whatsapp/webhook/:botId', whatsappHandler.verifyWebhook);
 app.post('/api/whatsapp/webhook/:botId', whatsappHandler.handleWebhook);
 app.post('/api/whatsapp/send', verifyAuth, whatsappHandler.sendMessage);
+
+// 📧 Email Hub Multi-Marca (Oferty, Influenty, ScraperLabs — AWS SES / Resend)
+app.get('/api/emails/providers', verifyAuth, emailsHandler.listProviders);
+app.get('/api/emails/templates', verifyAuth, emailsHandler.listTemplates);
+app.post('/api/emails/send', verifyAuth, resolveTenant, emailsHandler.sendEmail);
+app.post('/api/emails/send-batch', verifyAuth, resolveTenant, emailsHandler.sendBatch);
+app.get('/api/emails/suppressions', verifyToken, requireRole(['admin']), emailsHandler.listSuppressions);
+app.post('/api/emails/suppressions', verifyAuth, emailsHandler.addSuppression);
+app.delete('/api/emails/suppressions/:email', verifyToken, requireRole(['admin']), emailsHandler.removeSuppression);
+app.post('/api/emails/webhooks/ses', emailsHandler.handleSesWebhook);
 
 app.get('/api/bots', verifyAuth, resolveTenant, botsHandler.getAllBots);
 app.get('/api/bots/:botId', verifyAuth, resolveTenant, botsHandler.getBot);
