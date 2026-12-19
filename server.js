@@ -193,6 +193,17 @@ app.post('/api/whatsapp/send', verifyAuth, whatsappHandler.sendMessage);
 // 📧 Email Hub Multi-Marca (Oferty, Influenty, ScraperLabs — AWS SES / Resend)
 app.get('/api/emails/providers', verifyAuth, emailsHandler.listProviders);
 app.get('/api/emails/templates', verifyAuth, emailsHandler.listTemplates);
+app.get('/api/emails/companies', verifyAuth, emailsHandler.listCompanies);
+app.get('/api/emails/campaigns', verifyToken, requireRole(['admin']), emailsHandler.listCampaigns);
+app.post('/api/emails/campaigns', verifyToken, requireRole(['admin']), emailsHandler.createCampaign);
+app.post('/api/emails/campaigns/preview', verifyToken, requireRole(['admin']), emailsHandler.previewCampaign);
+app.post('/api/emails/campaigns/seed-oferty-welcome', verifyToken, requireRole(['admin']), emailsHandler.seedOfertyWelcome);
+app.get('/api/emails/campaigns/:brandId/:campaignId', verifyToken, requireRole(['admin']), emailsHandler.getCampaign);
+app.put('/api/emails/campaigns/:brandId/:campaignId', verifyToken, requireRole(['admin']), emailsHandler.updateCampaign);
+app.delete('/api/emails/campaigns/:brandId/:campaignId', verifyToken, requireRole(['admin']), emailsHandler.deleteCampaign);
+app.get('/api/emails/campaigns/:brandId/:campaignId/audience', verifyToken, requireRole(['admin']), emailsHandler.getCampaignAudience);
+app.post('/api/emails/campaigns/:brandId/:campaignId/test', verifyToken, requireRole(['admin']), emailsHandler.sendCampaignTest);
+app.post('/api/emails/campaigns/:brandId/:campaignId/send', verifyToken, requireRole(['admin']), emailsHandler.sendCampaign);
 app.post('/api/emails/send', verifyAuth, resolveTenant, emailsHandler.sendEmail);
 app.post('/api/emails/send-batch', verifyAuth, resolveTenant, emailsHandler.sendBatch);
 app.get('/api/emails/suppressions', verifyToken, requireRole(['admin']), emailsHandler.listSuppressions);

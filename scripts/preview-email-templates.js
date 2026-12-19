@@ -16,6 +16,16 @@ fs.mkdirSync(outDir, { recursive: true });
 
 const samples = [
   {
+    file: 'oferty-welcome.html',
+    brandId: 'oferty',
+    template: 'oferty-welcome',
+    data: {
+      recipientName: 'Luis',
+      ctaUrl: 'https://oferty.com.co/ofertas',
+      unsubscribeUrl: 'https://oferty.com.co/alertas/unsubscribe?token=demo'
+    }
+  },
+  {
     file: 'oferty-price-drop.html',
     brandId: 'oferty',
     template: 'oferty-price-drop',

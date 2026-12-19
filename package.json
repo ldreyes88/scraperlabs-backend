@@ -19,6 +19,8 @@
     "init:nodes": "node scripts/createNodesTable.js",
     "init:agent-tasks": "node scripts/createAgentTasksTable.js",
     "init:email-suppression": "node scripts/createEmailSuppressionTable.js",
+    "init:email-campaigns": "node scripts/createEmailCampaignsTable.js",
+    "seed:oferty-welcome": "node scripts/seed-oferty-welcome-campaign.js",
     "seed:email-nodes": "node scripts/seed-email-nodes.js",
     "preview:emails": "node scripts/preview-email-templates.js"
   },

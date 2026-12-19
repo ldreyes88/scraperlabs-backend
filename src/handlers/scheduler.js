@@ -1,6 +1,7 @@
 const PipelineRepository = require('../repositories/PipelineRepository');
 const PipelineService = require('../services/PipelineService');
 const FollowUpService = require('../services/FollowUpService');
+const EmailCampaignService = require('../services/EmailCampaignService');
 const cronParser = require('cron-parser');
 const { COLOMBIA } = require('../utils/time');
 
@@ -75,9 +76,18 @@ module.exports.handler = async (event) => {
       console.error('[SchedulerHandler] Error procesando seguimientos WhatsApp:', fuErr.message);
     }
 
+    // Procesar campañas de correo automáticas para usuarios nuevos sin envío previo
+    let emailCampaignSummary = null;
+    try {
+      emailCampaignSummary = await EmailCampaignService.processAutoCampaigns(50);
+      console.log('[SchedulerHandler] Campañas de email automáticas:', JSON.stringify(emailCampaignSummary));
+    } catch (ecErr) {
+      console.error('[SchedulerHandler] Error procesando campañas de email:', ecErr.message);
+    }
+
     return {
       statusCode: 200,
-      body: JSON.stringify({ message: 'Schedules processed successfully', followUpSummary })
+      body: JSON.stringify({ message: 'Schedules processed successfully', followUpSummary, emailCampaignSummary })
     };
   } catch (error) {
     console.error('[SchedulerHandler] Error crítico:', error);

@@ -293,7 +293,347 @@ function renderGeneric(data = {}, brand) {
   return { subject, html, text };
 }
 
+/**
+ * Plantilla 1B: Oferty - Campaña de Bienvenida (diseño oficial ofertas.com.co)
+ * Basada en la identidad visual real de https://oferty.com.co/:
+ * Morado principal #6e2ff7, violeta #8155f8, acento naranja #ff7722, footer #2c2b2b y logo oficial.
+ */
+function renderOfertyWelcome(data = {}, brand) {
+  const rawName = String(data.recipientName || data.name || '').trim();
+  const firstName = rawName ? rawName.split(/\s+/)[0] : '';
+  const greetingName = firstName ? escapeHtml(firstName) : '';
+
+  const primary = brand.primaryColor || '#6e2ff7';
+  const secondary = brand.secondaryColor || '#8155f8';
+  const accent = brand.accentColor || '#ff7722';
+  const darkFooter = brand.darkColor || '#2c2b2b';
+  const websiteUrl = data.websiteUrl || brand.websiteUrl || 'https://oferty.com.co';
+  const ofertasUrl = data.ctaUrl || `${websiteUrl.replace(/\/$/, '')}/ofertas`;
+  const logoUrl = brand.logoUrl || 'https://influenty-media.s3.us-east-1.amazonaws.com/logos/oferty.png';
+  const instagramUrl = brand.instagramUrl || 'https://www.instagram.com/oferty_co';
+  const facebookUrl = brand.facebookUrl || 'https://www.facebook.com/oferty.co';
+  const twitterUrl = brand.twitterUrl || 'https://x.com/oferty_co';
+  const unsubscribeUrl = data.unsubscribeUrl || '';
+
+  const subject =
+    data.subject ||
+    (firstName
+      ? `🎉 ¡Bienvenido a Oferty, ${firstName}! Empieza a comprar siempre al mejor precio`
+      : '🎉 ¡Bienvenido a Oferty Colombia! Empieza a comprar siempre al mejor precio');
+
+  const preheader =
+    data.preheader ||
+    'Compara precios en tiempo real en Éxito, Alkosto, Falabella, Ktronix y Mercado Libre. Activa alertas y ahorra de verdad.';
+
+  const heroHeadline =
+    data.headline ||
+    (greetingName
+      ? `¡Hola ${greetingName}, bienvenido a Oferty!`
+      : '¡Bienvenido a Oferty Colombia!');
+
+  const heroSubheadline =
+    data.subheadline ||
+    'Comparamos precios en tiempo real en las principales tiendas de Colombia para que nunca vuelvas a pagar de más.';
+
+  const primaryCtaText = data.ctaText || 'Explorar Ofertas Hoy →';
+  const secondaryCtaText = data.secondaryCtaText || 'Buscar mi primera oferta';
+  const year = new Date().getFullYear();
+
+  const stores = [
+    'Éxito',
+    'Alkosto',
+    'Falabella',
+    'Ktronix',
+    'Mercado Libre',
+    'Homecenter',
+    'Jumbo',
+    'Alkomprar',
+    'Amazon CO'
+  ];
+
+  const storePillsHtml = stores
+    .map(
+      (store) =>
+        `<span style="display:inline-block;background-color:#ffffff;border:1px solid #ddd6fe;color:#4c1d95;font-size:12px;font-weight:600;padding:5px 11px;border-radius:999px;margin:3px 3px;">${escapeHtml(store)}</span>`
+    )
+    .join('');
+
+  const unsubscribeHtml = unsubscribeUrl
+    ? `<p style="margin:14px 0 0 0;font-size:11px;color:#94a3b8;">
+         <a href="${escapeHtml(unsubscribeUrl)}" style="color:#cbd5e1;text-decoration:underline;">Cancelar suscripción o gestionar mis alertas</a>
+       </p>`
+    : '';
+
+  const html = `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f3fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;-webkit-font-smoothing:antialiased;">
+  <!-- Preheader oculto -->
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
+    ${escapeHtml(preheader)}
+  </div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f4f3fa;padding:28px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:620px;background-color:#ffffff;border-radius:18px;overflow:hidden;border:1px solid #e6e1fa;box-shadow:0 12px 32px rgba(110,47,247,0.08);">
+
+          <!-- TOP BRAND BAR -->
+          <tr>
+            <td style="background-color:#ffffff;padding:14px 28px;border-bottom:1px solid #f1effa;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td align="left" valign="middle">
+                    <a href="${escapeHtml(websiteUrl)}" style="text-decoration:none;display:inline-block;">
+                      <img src="${escapeHtml(logoUrl)}" alt="Oferty" width="64" height="64" style="display:block;width:64px;height:64px;border-radius:10px;border:0;outline:none;text-decoration:none;" />
+                    </a>
+                  </td>
+                  <td align="right" valign="middle">
+                    <span style="display:inline-block;background-color:#f5f3ff;border:1px solid #ddd6fe;color:${primary};font-size:11px;font-weight:700;padding:5px 12px;border-radius:999px;">
+                      🇨🇴 Comparador #1 en Colombia
+                    </span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- HERO GRADIENT BANNER -->
+          <tr>
+            <td style="background-color:${primary};background-image:linear-gradient(135deg, ${primary} 0%, ${secondary} 68%, ${accent} 100%);padding:38px 32px 36px 32px;text-align:center;">
+              <div style="display:inline-block;background-color:rgba(255,255,255,0.18);border:1px solid rgba(255,255,255,0.32);color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;padding:6px 14px;border-radius:999px;margin-bottom:16px;">
+                ✨ Bienvenido a la comunidad Oferty
+              </div>
+              <h1 style="margin:0 0 12px 0;font-size:28px;line-height:1.22;font-weight:800;color:#ffffff;letter-spacing:-0.02em;">
+                ${heroHeadline}
+              </h1>
+              <p style="margin:0 auto 24px auto;max-width:480px;font-size:15px;line-height:1.6;color:rgba(255,255,255,0.94);">
+                ${escapeHtml(heroSubheadline)}
+              </p>
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+                <tr>
+                  <td align="center" style="border-radius:12px;background-color:#ffffff;">
+                    <a href="${escapeHtml(ofertasUrl)}" style="display:inline-block;padding:14px 30px;font-size:15px;font-weight:800;color:${primary};text-decoration:none;border-radius:12px;">
+                      ${escapeHtml(primaryCtaText)}
+                    </a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:14px 0 0 0;font-size:12px;color:rgba(255,255,255,0.82);">
+                100% gratis · Precios verificados en vivo · Sin descuentos inflados
+              </p>
+            </td>
+          </tr>
+
+          <!-- VALUE PROPOSITIONS (2x2 GRID) -->
+          <tr>
+            <td style="padding:32px 28px 14px 28px;">
+              <p style="margin:0 0 6px 0;font-size:11px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:${accent};text-align:center;">
+                ¿QUÉ PUEDES HACER EN OFERTY?
+              </p>
+              <h2 style="margin:0 0 22px 0;font-size:20px;line-height:1.3;font-weight:800;color:#0f172a;text-align:center;">
+                Todo lo que necesitas para comprar inteligente
+              </h2>
+
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td width="50%" valign="top" style="padding:0 6px 12px 0;">
+                    <div style="background-color:#faf7ff;border:1px solid #ede9fe;border-radius:14px;padding:18px 16px;">
+                      <div style="display:inline-block;background-color:#ede9fe;color:${primary};font-size:16px;width:34px;height:34px;line-height:34px;text-align:center;border-radius:10px;margin-bottom:10px;">⚡</div>
+                      <h3 style="margin:0 0 6px 0;font-size:14px;font-weight:800;color:#1e293b;">Mejores precios en vivo</h3>
+                      <p style="margin:0;font-size:13px;line-height:1.5;color:#475569;">
+                        Comparamos al instante el precio más bajo entre las tiendas más confiables de Colombia.
+                      </p>
+                    </div>
+                  </td>
+                  <td width="50%" valign="top" style="padding:0 0 12px 6px;">
+                    <div style="background-color:#fff7f2;border:1px solid #ffedd5;border-radius:14px;padding:18px 16px;">
+                      <div style="display:inline-block;background-color:#ffedd5;color:${accent};font-size:16px;width:34px;height:34px;line-height:34px;text-align:center;border-radius:10px;margin-bottom:10px;">📉</div>
+                      <h3 style="margin:0 0 6px 0;font-size:14px;font-weight:800;color:#1e293b;">Ofertas y rebajas reales</h3>
+                      <p style="margin:0;font-size:13px;line-height:1.5;color:#475569;">
+                        Analizamos el histórico de precios para filtrar descuentos falsos y mostrarte ahorro verídico.
+                      </p>
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <td width="50%" valign="top" style="padding:0 6px 0 0;">
+                    <div style="background-color:#f0fdf4;border:1px solid #dcfce7;border-radius:14px;padding:18px 16px;">
+                      <div style="display:inline-block;background-color:#dcfce7;color:#15803d;font-size:16px;width:34px;height:34px;line-height:34px;text-align:center;border-radius:10px;margin-bottom:10px;">🔔</div>
+                      <h3 style="margin:0 0 6px 0;font-size:14px;font-weight:800;color:#1e293b;">Alertas de bajada</h3>
+                      <p style="margin:0;font-size:13px;line-height:1.5;color:#475569;">
+                        Sigue celulares, TVs, portátiles o electrohogar y te avisamos apenas bajen de precio.
+                      </p>
+                    </div>
+                  </td>
+                  <td width="50%" valign="top" style="padding:0 0 0 6px;">
+                    <div style="background-color:#faf7ff;border:1px solid #ede9fe;border-radius:14px;padding:18px 16px;">
+                      <div style="display:inline-block;background-color:#ede9fe;color:${primary};font-size:16px;width:34px;height:34px;line-height:34px;text-align:center;border-radius:10px;margin-bottom:10px;">🤖</div>
+                      <h3 style="margin:0 0 6px 0;font-size:14px;font-weight:800;color:#1e293b;">Búsqueda con IA y Regalos</h3>
+                      <p style="margin:0;font-size:13px;line-height:1.5;color:#475569;">
+                        Describe lo que necesitas o tu presupuesto y recibe recomendaciones ideales al instante.
+                      </p>
+                    </div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- MONITORED STORES STRIP -->
+          <tr>
+            <td style="padding:14px 28px 20px 28px;">
+              <div style="background-color:#f5f3ff;border:1px solid #e9e3ff;border-radius:14px;padding:18px 16px;text-align:center;">
+                <p style="margin:0 0 10px 0;font-size:12px;font-weight:700;color:#5b21b6;text-transform:uppercase;letter-spacing:0.05em;">
+                  Tiendas monitoreadas en tiempo real
+                </p>
+                <div>
+                  ${storePillsHtml}
+                </div>
+              </div>
+            </td>
+          </tr>
+
+          <!-- 3 QUICK STEPS -->
+          <tr>
+            <td style="padding:8px 28px 24px 28px;">
+              <h3 style="margin:0 0 16px 0;font-size:16px;font-weight:800;color:#0f172a;text-align:center;">
+                Empieza a ahorrar en 3 pasos simples
+              </h3>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td style="padding:8px 0;border-bottom:1px solid #f1f5f9;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                      <tr>
+                        <td width="36" valign="top">
+                          <span style="display:inline-block;width:26px;height:26px;line-height:26px;text-align:center;border-radius:999px;background-color:${primary};color:#ffffff;font-size:12px;font-weight:800;">1</span>
+                        </td>
+                        <td valign="middle" style="font-size:14px;color:#334155;line-height:1.5;">
+                          <strong style="color:#0f172a;">Busca tu producto favorito</strong> en <a href="${escapeHtml(websiteUrl)}" style="color:${primary};font-weight:700;text-decoration:none;">oferty.com.co</a> o pregúntale a nuestro asistente IA.
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:10px 0;border-bottom:1px solid #f1f5f9;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                      <tr>
+                        <td width="36" valign="top">
+                          <span style="display:inline-block;width:26px;height:26px;line-height:26px;text-align:center;border-radius:999px;background-color:${secondary};color:#ffffff;font-size:12px;font-weight:800;">2</span>
+                        </td>
+                        <td valign="middle" style="font-size:14px;color:#334155;line-height:1.5;">
+                          <strong style="color:#0f172a;">Compara precios e histórico real</strong> entre tiendas oficiales en segundos.
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:10px 0 0 0;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                      <tr>
+                        <td width="36" valign="top">
+                          <span style="display:inline-block;width:26px;height:26px;line-height:26px;text-align:center;border-radius:999px;background-color:${accent};color:#ffffff;font-size:12px;font-weight:800;">3</span>
+                        </td>
+                        <td valign="middle" style="font-size:14px;color:#334155;line-height:1.5;">
+                          <strong style="color:#0f172a;">Haz clic en &ldquo;Seguir&rdquo;</strong> y recibe una alerta directa a tu correo cuando el precio baje.
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- BOTTOM CTA CARD -->
+          <tr>
+            <td style="padding:0 28px 30px 28px;">
+              <div style="background-color:#faf7ff;border:1px solid #ddd6fe;border-radius:14px;padding:22px 20px;text-align:center;">
+                <p style="margin:0 0 6px 0;font-size:16px;font-weight:800;color:#0f172a;">
+                  ¿Listo para cazar tu próxima gran oferta?
+                </p>
+                <p style="margin:0 0 18px 0;font-size:13px;color:#475569;line-height:1.5;">
+                  Miles de productos actualizados todos los días en tecnología, hogar, gaming y mucho más.
+                </p>
+                <a href="${escapeHtml(websiteUrl)}" style="display:inline-block;background-color:${primary};background-image:linear-gradient(135deg, ${primary} 0%, ${secondary} 100%);color:#ffffff;font-size:14px;font-weight:800;text-decoration:none;padding:13px 28px;border-radius:10px;">
+                  ${escapeHtml(secondaryCtaText)}
+                </a>
+              </div>
+            </td>
+          </tr>
+
+          <!-- DARK BRANDED FOOTER (igual que oferty.com.co) -->
+          <tr>
+            <td style="background-color:${darkFooter};padding:26px 28px;text-align:center;color:#e2e8f0;">
+              <a href="${escapeHtml(websiteUrl)}" style="text-decoration:none;display:inline-block;background-color:#ffffff;padding:6px;border-radius:12px;margin-bottom:12px;">
+                <img src="${escapeHtml(logoUrl)}" alt="Oferty" width="52" height="52" style="display:block;width:52px;height:52px;border-radius:8px;border:0;outline:none;text-decoration:none;" />
+              </a>
+              <p style="margin:0 0 14px 0;font-size:12px;line-height:1.5;color:#cbd5e1;">
+                El comparador de precios líder en Colombia · Impulsado por <a href="https://scraperlabs.com.co" style="color:#a78bfa;text-decoration:none;font-weight:600;">ScraperLabs</a>
+              </p>
+              <p style="margin:0 0 14px 0;font-size:12px;">
+                <a href="${escapeHtml(ofertasUrl)}" style="color:#ffffff;text-decoration:none;margin:0 8px;">Ofertas</a>
+                <span style="color:#64748b;">·</span>
+                <a href="${escapeHtml(websiteUrl.replace(/\/$/, ''))}/blog" style="color:#ffffff;text-decoration:none;margin:0 8px;">Blog</a>
+                <span style="color:#64748b;">·</span>
+                <a href="${escapeHtml(websiteUrl.replace(/\/$/, ''))}/about" style="color:#ffffff;text-decoration:none;margin:0 8px;">Nosotros</a>
+                <span style="color:#64748b;">·</span>
+                <a href="${escapeHtml(websiteUrl.replace(/\/$/, ''))}/contact" style="color:#ffffff;text-decoration:none;margin:0 8px;">Contacto</a>
+              </p>
+              <p style="margin:0 0 12px 0;font-size:12px;">
+                <a href="${escapeHtml(instagramUrl)}" style="display:inline-block;background-color:${primary};color:#ffffff;text-decoration:none;font-weight:700;padding:6px 14px;border-radius:999px;margin:3px 4px;">Instagram @oferty_co</a>
+                <a href="${escapeHtml(facebookUrl)}" style="display:inline-block;background-color:#1877f2;color:#ffffff;text-decoration:none;font-weight:700;padding:6px 14px;border-radius:999px;margin:3px 4px;">Facebook /oferty.co</a>
+                <a href="${escapeHtml(twitterUrl)}" style="display:inline-block;background-color:#3f3e3e;color:#ffffff;text-decoration:none;font-weight:700;padding:6px 14px;border-radius:999px;margin:3px 4px;">X @oferty_co</a>
+              </p>
+              ${unsubscribeHtml}
+              <p style="margin:14px 0 0 0;font-size:11px;color:#94a3b8;">
+                &copy; ${year} Oferty Colombia. Todos los derechos reservados.
+              </p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const text = [
+    firstName ? `¡Hola ${firstName}, bienvenido a Oferty Colombia!` : '¡Bienvenido a Oferty Colombia!',
+    '',
+    heroSubheadline,
+    '',
+    '¿Qué puedes hacer en Oferty?',
+    '- Mejores precios en vivo: comparamos Éxito, Alkosto, Falabella, Ktronix, Mercado Libre, Homecenter, Jumbo y más.',
+    '- Ofertas y rebajas reales: histórico de precios para filtrar descuentos inflados.',
+    '- Alertas de bajada: sigue tus productos favoritos y te avisamos apenas bajen de precio.',
+    '- Búsqueda con IA y Asesor de Regalos: describe lo que necesitas o tu presupuesto.',
+    '',
+    `${primaryCtaText}: ${ofertasUrl}`,
+    `Visita Oferty: ${websiteUrl}`,
+    unsubscribeUrl ? `\nCancelar suscripción: ${unsubscribeUrl}` : '',
+    `\n© ${year} Oferty Colombia — Impulsado por ScraperLabs`
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return { subject, html, text };
+}
+
 const TEMPLATE_REGISTRY = {
+  'oferty-welcome': {
+    name: 'Oferty — Campaña de Bienvenida (Diseño Oficial)',
+    defaultBrand: 'oferty',
+    render: renderOfertyWelcome
+  },
   'oferty-price-drop': {
     name: 'Oferty — Alerta de Bajada de Precio',
     defaultBrand: 'oferty',

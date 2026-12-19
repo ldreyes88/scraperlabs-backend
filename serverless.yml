@@ -39,6 +39,8 @@ provider:
     AGENT_TASKS_TABLE_NAME: ScraperLab-AgentTasks
     ANALYTICS_TABLE_NAME: ScraperLab-Analytics
     EMAIL_SUPPRESSION_TABLE_NAME: ScraperLab-EmailSuppression
+    EMAIL_CAMPAIGNS_TABLE_NAME: ScraperLab-EmailCampaigns
+    OFERTY_USERS_TABLE_NAME: Oferty-Users
     NODE_ENV: ${self:custom.stages.${self:provider.stage}.nodeEnv, 'production'}
     STAGE: ${self:provider.stage}
     
@@ -145,6 +147,10 @@ provider:
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.ANALYTICS_TABLE_NAME}/index/*
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.EMAIL_SUPPRESSION_TABLE_NAME}
       - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.EMAIL_SUPPRESSION_TABLE_NAME}/index/*
+      - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.EMAIL_CAMPAIGNS_TABLE_NAME}
+      - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.EMAIL_CAMPAIGNS_TABLE_NAME}/index/*
+      - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.OFERTY_USERS_TABLE_NAME}
+      - arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.OFERTY_USERS_TABLE_NAME}/index/*
   - Effect: Allow
     Action:
       - ses:SendEmail

@@ -8,16 +8,21 @@ const DEFAULT_BRANDS = {
   oferty: {
     brandId: 'oferty',
     name: 'Oferty',
-    tagline: 'Alertas inteligentes de precios en tiempo real',
-    fromName: process.env.OFERTY_EMAIL_FROM_NAME || 'Oferty Alertas',
+    tagline: 'Comparador de precios y ofertas en Colombia',
+    fromName: process.env.OFERTY_EMAIL_FROM_NAME || 'Oferty Colombia',
     fromEmail: process.env.OFERTY_EMAIL_FROM || 'alertas@mail.oferty.com.co',
-    replyTo: process.env.OFERTY_EMAIL_REPLY_TO || 'hola@oferty.com.co',
+    replyTo: process.env.OFERTY_EMAIL_REPLY_TO || 'ofertycol@gmail.com',
     websiteUrl: process.env.OFERTY_WEB_URL || 'https://oferty.com.co',
-    logoUrl: process.env.OFERTY_LOGO_URL || '',
-    primaryColor: '#4f46e5',
-    accentColor: '#f97316',
+    logoUrl: process.env.OFERTY_LOGO_URL || 'https://influenty-media.s3.us-east-1.amazonaws.com/logos/oferty.png',
+    primaryColor: '#6e2ff7',
+    secondaryColor: '#8155f8',
+    accentColor: '#ff7722',
+    darkColor: '#2c2b2b',
+    instagramUrl: 'https://www.instagram.com/oferty_co',
+    facebookUrl: 'https://www.facebook.com/oferty.co',
+    twitterUrl: 'https://x.com/oferty_co',
     configurationSet: process.env.SES_CONFIG_SET_OFERTY || '',
-    footerText: 'Recibiste este correo porque sigues productos o alertas de precio en Oferty.'
+    footerText: 'Recibiste este correo porque eres parte de la comunidad de Oferty Colombia.'
   },
   influenty: {
     brandId: 'influenty',
