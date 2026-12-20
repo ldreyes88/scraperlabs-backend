@@ -219,6 +219,15 @@ class GenericDynamicStrategy extends BaseDomainStrategy {
           $('[itemprop="price"]').attr('content');
       }
 
+      // Fallback universal para disponibilidad (Schema.org link/meta)
+      if (!extractedData.availability) {
+        extractedData.availability =
+          $('link[itemprop="availability"]').attr('href') ||
+          $('meta[itemprop="availability"]').attr('content') ||
+          $('meta[property="product:availability"]').attr('content') ||
+          undefined;
+      }
+
       // Fallback universal para título siempre que falte o sea inválido
       if (extractedData.title && (extractedData.title === 'null,' || extractedData.title === 'null' || extractedData.title === 'undefined')) {
         delete extractedData.title;
@@ -266,12 +275,19 @@ class GenericDynamicStrategy extends BaseDomainStrategy {
         });
       }
 
+      const peerValidationDetails = {
+        ...(Array.isArray(domainConfig.peerPrices) && domainConfig.peerPrices.length > 0 ? { peerPrices: domainConfig.peerPrices } : {}),
+        ...(Number(domainConfig.referencePrice) > 0 ? { referencePrice: Number(domainConfig.referencePrice) } : {}),
+        ...(domainConfig.outlierMinRatio !== undefined ? { outlierMinRatio: domainConfig.outlierMinRatio } : {}),
+        ...(domainConfig.outlierMaxRatio !== undefined ? { outlierMaxRatio: domainConfig.outlierMaxRatio } : {})
+      };
+
       return this.formatResponse({
         success: true,
         marketplace: domainConfig.domainId,
         method,
         url,
-        details: { ...extractedData, countryCode: domainConfig.countryCode }
+        details: { ...extractedData, ...peerValidationDetails, countryCode: domainConfig.countryCode }
       });
 
     } catch (error) {

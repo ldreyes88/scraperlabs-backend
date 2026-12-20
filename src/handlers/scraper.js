@@ -20,11 +20,13 @@ const buildDemoPayload = (serviceResult) => {
   const inStock =
     typeof raw?.inStock === 'boolean'
       ? raw.inStock
-      : (typeof availability === 'boolean'
-        ? availability
-        : (typeof availability === 'string'
-          ? !/(sin stock|agotado|out of stock|no disponible)/i.test(availability)
-          : undefined));
+      : (typeof details?.inStock === 'boolean'
+        ? details.inStock
+        : (typeof availability === 'boolean'
+          ? availability
+          : (typeof availability === 'string'
+            ? !/(sin stock|agotado|out of stock|outofstock|out_of_stock|no disponible|discontinued|soldout|sold out)/i.test(availability)
+            : undefined)));
 
   const isSuccess = raw?.success !== false && currentPrice > 0;
 
@@ -55,7 +57,7 @@ const buildDemoPayload = (serviceResult) => {
 
 exports.scrapeUrl = async (req, res, next) => {
   try {
-    const { url, scrapeType, saveLog, limit } = req.body;
+    const { url, scrapeType, saveLog, limit, peerPrices, referencePrice, outlierMinRatio, outlierMaxRatio } = req.body;
     const userId = req.body.userId || req.user?.userId;
     const userEmail = req.body.userEmail || req.user?.email;
 
@@ -95,7 +97,13 @@ exports.scrapeUrl = async (req, res, next) => {
       userId, 
       userEmail, 
       'simple', 
-      { limit: limit !== undefined ? Number(limit) : (type === 'search' ? 3 : undefined) }
+      {
+        limit: limit !== undefined ? Number(limit) : (type === 'search' ? 3 : undefined),
+        ...(Array.isArray(peerPrices) ? { peerPrices } : {}),
+        ...(referencePrice !== undefined ? { referencePrice } : {}),
+        ...(outlierMinRatio !== undefined ? { outlierMinRatio } : {}),
+        ...(outlierMaxRatio !== undefined ? { outlierMaxRatio } : {})
+      }
     );
 
     res.json(result);

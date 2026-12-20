@@ -23,10 +23,22 @@ class ScraperService {
       // 1. Obtener configuración del dominio
       const domainConfig = await DomainConfigService.getConfigForUrl(url, scrapeType);
       
-      // Aplicar opciones adicionales si se especifican (ej: limit de resultados de búsqueda)
+      // Aplicar opciones adicionales si se especifican (ej: limit de resultados de búsqueda, precios pares para control de outliers)
       if (options && typeof options === 'object') {
         if (options.limit !== undefined) {
           domainConfig.limit = Number(options.limit);
+        }
+        if (Array.isArray(options.peerPrices) && options.peerPrices.length > 0) {
+          domainConfig.peerPrices = options.peerPrices;
+        }
+        if (options.referencePrice !== undefined && Number(options.referencePrice) > 0) {
+          domainConfig.referencePrice = Number(options.referencePrice);
+        }
+        if (options.outlierMinRatio !== undefined) {
+          domainConfig.outlierMinRatio = Number(options.outlierMinRatio);
+        }
+        if (options.outlierMaxRatio !== undefined) {
+          domainConfig.outlierMaxRatio = Number(options.outlierMaxRatio);
         }
       }
       

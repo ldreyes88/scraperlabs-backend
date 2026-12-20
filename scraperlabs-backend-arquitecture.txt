@@ -56,6 +56,9 @@ Cliente (scraperlab-web / Oferty / Clientes Externos)
    - HomologyMatcher.js aplica validación en 2 niveles:
      * Estricto (descarte): color, almacenamiento, RAM, pulgadas, kilos/litros, serie CPU y edición.
      * Flexible (penalización suave): panel (OLED/AMOLED equivalentes), Hz, conectividad secundaria y ausencia en título.
+   - PriceOutlierFilter.js aplica control estadístico por consenso (mediana entre comparaciones, o referencePrice/peerPrices en /api/scrape):
+     * Descarta ofertas con desviación extrema (default <40% o >250% de la mediana con >=3 comparaciones) para bloquear cuotas mal leídas o falsas bajas extremas.
+     * BaseDomainStrategy excluye automáticamente elementos de cuotas/financiación/combos en selectores de precio y extrae disponibilidad (OutOfStock / inStock) desde CSS, JSON-LD y Schema.org.
 
 2. PIPELINES COMO ORQUESTADORES DE RELACIONES (ScraperLab-Pipelines):
    Los pipelines no reimplementan la lógica, solo componen el flujo:

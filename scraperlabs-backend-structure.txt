@@ -105,6 +105,7 @@ scraperlab-backend/
 │       ├── currency.js                 (Manejo de monedas y sanitización)
 │       ├── promptCompressor.js         (Compresión de contexto, deduplicación, tablas compactas y poda de historial)
 │       ├── HomologyMatcher.js          (Validación de homología en 2 niveles: estricto SKU + flexible specs secundarias)
+│       ├── PriceOutlierFilter.js       (Filtro estadístico por mediana/consenso para descartar outliers extremos de precio entre tiendas)
 │       └── vtex.js                     (Selección de vendedor propio VTEX y extracción de pay_options desde teasers)
 ├── scripts/
 │   ├── createTableAnalytics.js         (Creación de tabla ScraperLab-Analytics con GSI SiteDayIndex y TTL)

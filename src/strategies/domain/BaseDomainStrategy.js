@@ -4,6 +4,7 @@ const cheerio = require('cheerio');
 const { nowColombiaISO } = require('../../utils/time');
 const { cleanPrice, getCurrencyConfig } = require('../../utils/currency');
 const { selectVtexSeller, extractVtexPayOptions } = require('../../utils/vtex');
+const { computeMedian, evaluatePriceAgainstAnchor } = require('../../utils/PriceOutlierFilter');
 
 class BaseDomainStrategy {
   constructor(providerStrategy) {
@@ -173,6 +174,7 @@ class BaseDomainStrategy {
               const offerPrices = [];
               const offerHighPrices = [];
               const offerListPrices = [];
+              const offerAvailabilities = [];
 
               for (const offer of allOffers) {
                 // 1. Si hay rutas personalizadas en config, usarlas
@@ -195,6 +197,19 @@ class BaseDomainStrategy {
 
                 const lp = parseFloat(offer.listPrice);
                 if (!isNaN(lp)) offerListPrices.push(lp);
+
+                if (offer.availability) {
+                  offerAvailabilities.push(String(offer.availability));
+                }
+              }
+
+              // Extraer disponibilidad desde Schema.org JSON-LD
+              if (!data.availability && offerAvailabilities.length > 0) {
+                const hasInStock = offerAvailabilities.some(a => /(instock|in_stock|onlineonly|limitedavailability)/i.test(a));
+                data.availability = hasInStock ? offerAvailabilities[0] : offerAvailabilities[0];
+                if (!hasInStock && offerAvailabilities.every(a => /(outofstock|out_of_stock|discontinued|soldout)/i.test(a))) {
+                  data.availability = 'OutOfStock';
+                }
               }
 
               // Fallbacks si no se encontró con rutas personalizadas
@@ -462,7 +477,7 @@ extractFromScripts($, patterns = []) {
     // Helper para obtener texto del primer elemento que no esté vacío
     // Prioriza atributos sobre el texto directo para evitar ruidos de concatenación (ej: descuentos)
     // y evalúa los selectores separados por coma en orden de precedencia (izquierda a derecha)
-    const getFirstNonEmpty = (selector) => {
+    const getFirstNonEmpty = (selector, { excludeInstallments = false } = {}) => {
       if (!selector) return null;
       const selectorList = selector.split(',').map(s => s.trim()).filter(Boolean);
 
@@ -476,15 +491,25 @@ extractFromScripts($, patterns = []) {
           if (item.closest('.ui-pdp-recommendations, .ui-recommendations, .poly-card, .andes-carousel, aside.ui-pdp-aside--recommendations').length > 0) {
             return;
           }
+
+          // Evitar precios de cuotas de financiación o combos/promos cruzadas (ej: Alkomprar/Alkosto/Ktronix js-installment-right-price)
+          if (excludeInstallments) {
+            const installmentSelectors = '[class*="installment"], [class*="cuota"], [class*="credit-info"], .sticky_header-wrapper-adds-promo-container__txt--price, .kasados-promotion__product__prices';
+            if (item.is(installmentSelectors) || item.closest(installmentSelectors).length > 0) {
+              return;
+            }
+          }
           
-          // 1. Intentar extraer de atributos comunes de precio si existen
+          // 1. Intentar extraer de atributos comunes de precio/disponibilidad si existen
+          const isLinkTag = String(el.tagName || el.name || '').toLowerCase() === 'link';
           const attrVal = item.attr('data-internet-price') ||
                           item.attr('data-event-price') || 
                           item.attr('data-price') || 
                           item.attr('data-normal-price') ||
                           item.attr('data-cmr-price') ||
                           item.attr('content') || 
-                          item.attr('value');
+                          item.attr('value') ||
+                          (isLinkTag ? item.attr('href') : null);
           
           if (attrVal && !text) {
             text = attrVal.trim();
@@ -506,11 +531,11 @@ extractFromScripts($, patterns = []) {
 
     // 2. Extraer campos estándar
     if (cssSelectors.priceSelector || cssSelectors.price) {
-      data.currentPrice = getFirstNonEmpty(cssSelectors.priceSelector || cssSelectors.price);
+      data.currentPrice = getFirstNonEmpty(cssSelectors.priceSelector || cssSelectors.price, { excludeInstallments: true });
     }
     
     if (cssSelectors.originalPriceSelector || cssSelectors.originalPrice) {
-      data.originalPrice = getFirstNonEmpty(cssSelectors.originalPriceSelector || cssSelectors.originalPrice);
+      data.originalPrice = getFirstNonEmpty(cssSelectors.originalPriceSelector || cssSelectors.originalPrice, { excludeInstallments: true });
     }
 
     if (cssSelectors.cmrPriceSelector || cssSelectors.cmrPrice) {
@@ -688,6 +713,7 @@ extractFromScripts($, patterns = []) {
     // Llenar metadatos adicionales que las estrategias hardcoded suelen omitir
     if (!merged.title && selectorData.title) merged.title = selectorData.title;
     if (!merged.image && selectorData.image) merged.image = selectorData.image;
+    if (!merged.availability && selectorData.availability) merged.availability = selectorData.availability;
     
     return merged;
   }
@@ -754,6 +780,46 @@ extractFromScripts($, patterns = []) {
       };
     }
 
+    // Validación de seguridad contra comparaciones pares (peerPrices o referencePrice opcionales)
+    const peerAnchor = Array.isArray(details.peerPrices) && details.peerPrices.length > 0
+      ? computeMedian(details.peerPrices)
+      : (Number(details.referencePrice) > 0 ? Number(details.referencePrice) : 0);
+
+    if (success && finalCurrent > 0 && peerAnchor > 0) {
+      const peerCheck = evaluatePriceAgainstAnchor(finalCurrent, peerAnchor, {
+        minRatio: details.outlierMinRatio,
+        maxRatio: details.outlierMaxRatio
+      });
+      if (peerCheck.isOutlier) {
+        return {
+          success: false,
+          marketplace: marketplace || details.marketplace,
+          error: peerCheck.reason,
+          metadata: {
+            method,
+            timestamp: nowColombiaISO(),
+            url,
+            suspiciousPrice: true,
+            priceOutlier: true,
+            outlierDirection: peerCheck.direction,
+            outlierRatio: peerCheck.ratio,
+            consensusPrice: Math.round(peerAnchor)
+          }
+        };
+      }
+    }
+
+    // Normalizar disponibilidad (inStock booleano)
+    const rawAvailability = details.availability;
+    const outOfStockRegex = /(outofstock|out_of_stock|out of stock|sin stock|agotado|no disponible|discontinued|soldout|sold out)/i;
+    const inStock = typeof details.inStock === 'boolean'
+      ? details.inStock
+      : (typeof rawAvailability === 'boolean'
+        ? rawAvailability
+        : (typeof rawAvailability === 'string' && rawAvailability.trim()
+          ? !outOfStockRegex.test(rawAvailability)
+          : undefined));
+
     // Formatear opciones de pago (pay_options)
     const rawPayOptions = details.pay_options || details.payOptions || {};
     const formattedPayOptions = {};
@@ -795,6 +861,7 @@ extractFromScripts($, patterns = []) {
       details: {
         ...details,
         ...(finalCmr ? { cmrPrice: finalCmr } : {}),
+        ...(typeof inStock === 'boolean' ? { inStock } : {}),
         pay_options: formattedPayOptions,
         title: details.title || '',
         url: details.url || url,

@@ -8,6 +8,7 @@
  */
 const ScraperService = require('../ScraperService');
 const { calculateHomologyScore } = require('../../utils/HomologyMatcher');
+const { filterPriceOutliers } = require('../../utils/PriceOutlierFilter');
 const { searchVtexProducts } = require('../../utils/vtex');
 const { resolveMarketplace } = require('./MarketplaceConfigResolver');
 const {
@@ -405,9 +406,35 @@ class HunterService {
       });
 
       const settled = await Promise.all(promises);
-      const marketplacesFound = isDiscoveryMode
+      const rawMarketplacesFound = isDiscoveryMode
         ? settled.filter(Boolean).flat()
         : settled.filter(Boolean);
+
+      // Control estadístico de outliers de precio entre comparaciones de distintas tiendas
+      // (solo en modo homólogo, donde todas las ofertas corresponden al mismo producto)
+      let marketplacesFound = rawMarketplacesFound;
+      let discardedOutliers = [];
+      let priceConsensus = null;
+
+      if (!isDiscoveryMode && rawMarketplacesFound.length > 0) {
+        const outlierCfg = node.config?.priceOutlier || {};
+        const filtered = filterPriceOutliers(rawMarketplacesFound, {
+          ...outlierCfg,
+          referencePrice: baseProductInfo.price
+        });
+        marketplacesFound = filtered.valid;
+        discardedOutliers = filtered.discarded;
+        priceConsensus = filtered.stats;
+
+        if (discardedOutliers.length > 0) {
+          for (const out of discardedOutliers) {
+            console.warn(
+              `[Hunter] 🚫 Outlier de precio descartado en ${out.marketplace || out.store}: ` +
+              `$${Number(out.currentPrice || 0).toLocaleString('es-CO')} (${out.outlierReason})`
+            );
+          }
+        }
+      }
 
       const discoveryItems = marketplacesFound.map(m => ({
         marketplace: m.marketplace || m.store,
@@ -440,6 +467,8 @@ class HunterService {
         giftRecommendation: null,
         marketplacesFound,
         totalMarketsFound: marketplacesFound.length,
+        ...(discardedOutliers.length > 0 ? { discardedOutliers } : {}),
+        ...(priceConsensus ? { priceConsensus } : {}),
         discoveryItems,
         discoverySummary
       };
