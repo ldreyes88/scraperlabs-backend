@@ -71,9 +71,30 @@ class AIService {
     return result.text;
   }
 
+  _tryParseJson(rawText) {
+    let cleaned = String(rawText || '').replace(/```(?:json)?|```/gi, '').trim();
+    if (!cleaned.startsWith('{') && !cleaned.startsWith('[')) {
+      const firstBrace = cleaned.indexOf('{');
+      const lastBrace = cleaned.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+      }
+    }
+    try {
+      return JSON.parse(cleaned);
+    } catch (_e1) {
+      // Reparación básica: quitar comas colgantes antes de } o ] y caracteres de control invisibles
+      const repaired = cleaned
+        .replace(/,\s*([}\]])/g, '$1')
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+      return JSON.parse(repaired);
+    }
+  }
+
   async generateJSON(prompt, modelName = 'gemini-flash-lite-latest', config = {}, telemetryContext = null) {
     const jsonConfig = {
-      temperature: 0.4,
+      temperature: 0.15,
+      maxOutputTokens: 8192,
       ...config,
       responseMimeType: 'application/json'
     };
@@ -81,19 +102,23 @@ class AIService {
     const response = await this.generateContent(prompt, modelName, jsonConfig, telemetryContext);
 
     try {
-      // Limpiar bloques Markdown o texto envolvente si algún modelo lo agrega
-      let cleaned = String(response || '').replace(/```(?:json)?|```/gi, '').trim();
-      if (!cleaned.startsWith('{') && !cleaned.startsWith('[')) {
-        const firstBrace = cleaned.indexOf('{');
-        const lastBrace = cleaned.lastIndexOf('}');
-        if (firstBrace !== -1 && lastBrace > firstBrace) {
-          cleaned = cleaned.slice(firstBrace, lastBrace + 1);
-        }
+      return this._tryParseJson(response);
+    } catch (firstErr) {
+      console.warn(`[AIService] Primer intento de JSON inválido con ${modelName}. Reintentando con gemini-2.5-flash...`);
+      const retryModel = modelName === 'gemini-2.5-flash' ? 'gemini-2.5-flash' : 'gemini-2.5-flash';
+      const retryPrompt = `${prompt}\n\nIMPORTANTE: Tu respuesta anterior no fue un JSON válido. Devuelve EXCLUSIVAMENTE un objeto JSON estricto, bien cerrado y con todas las comillas internas escapadas (\\").`;
+      try {
+        const retryResponse = await this.generateContent(
+          retryPrompt,
+          retryModel,
+          { ...jsonConfig, temperature: 0.1, maxOutputTokens: 8192 },
+          telemetryContext
+        );
+        return this._tryParseJson(retryResponse);
+      } catch (retryErr) {
+        console.error('[AIService] Error parsing JSON response tras reintento:', retryErr.message);
+        throw new Error('La respuesta de la IA no es un JSON válido');
       }
-      return JSON.parse(cleaned);
-    } catch (error) {
-      console.error('[AIService] Error parsing JSON response:', response);
-      throw new Error('La respuesta de la IA no es un JSON válido');
     }
   }
 

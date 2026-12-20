@@ -421,9 +421,10 @@ class HunterService {
       }));
 
       const discoverySummary = discoveryItems.length > 0
-        ? discoveryItems.map((it, idx) =>
-            `${idx + 1}. [${it.marketplace}] ${it.title} | Precio: $${Number(it.currentPrice || 0).toLocaleString('es-CO')} COP | URL: ${it.url}`
-          ).join('\n')
+        ? discoveryItems.slice(0, 20).map((it, idx) => {
+            const safeTitle = String(it.title || '').replace(/"/g, "'").replace(/\s+/g, ' ').trim();
+            return `${idx + 1}. [${it.marketplace}] ${safeTitle} | Precio: $${Number(it.currentPrice || 0).toLocaleString('es-CO')} COP | URL: ${it.url}`;
+          }).join('\n')
         : 'No se encontraron ofertas activas en los marketplaces consultados de Colombia.';
 
       const classification = classifyDeterministic(query, marketplacesFound);
