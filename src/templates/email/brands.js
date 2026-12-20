@@ -20,6 +20,7 @@ const DEFAULT_BRANDS = {
     darkColor: '#2c2b2b',
     instagramUrl: 'https://www.instagram.com/oferty_co',
     facebookUrl: 'https://www.facebook.com/ofertyco',
+    tiktokUrl: 'https://www.tiktok.com/@oferty_co',
     twitterUrl: 'https://x.com/oferty_co',
     configurationSet: process.env.SES_CONFIG_SET_OFERTY || '',
     footerText: 'Recibiste este correo porque eres parte de la comunidad de Oferty Colombia.'

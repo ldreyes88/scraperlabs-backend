@@ -312,6 +312,7 @@ function renderOfertyWelcome(data = {}, brand) {
   const logoUrl = brand.logoUrl || 'https://influenty-media.s3.us-east-1.amazonaws.com/logos/oferty.png';
   const instagramUrl = brand.instagramUrl || 'https://www.instagram.com/oferty_co';
   const facebookUrl = brand.facebookUrl || 'https://www.facebook.com/ofertyco';
+  const tiktokUrl = brand.tiktokUrl || 'https://www.tiktok.com/@oferty_co';
   const twitterUrl = brand.twitterUrl || 'https://x.com/oferty_co';
   const unsubscribeUrl = data.unsubscribeUrl || '';
 
@@ -590,6 +591,7 @@ function renderOfertyWelcome(data = {}, brand) {
               <p style="margin:0 0 12px 0;font-size:12px;">
                 <a href="${escapeHtml(instagramUrl)}" style="display:inline-block;background-color:${primary};color:#ffffff;text-decoration:none;font-weight:700;padding:6px 14px;border-radius:999px;margin:3px 4px;">Instagram @oferty_co</a>
                 <a href="${escapeHtml(facebookUrl)}" style="display:inline-block;background-color:#1877f2;color:#ffffff;text-decoration:none;font-weight:700;padding:6px 14px;border-radius:999px;margin:3px 4px;">Facebook /ofertyco</a>
+                <a href="${escapeHtml(tiktokUrl)}" style="display:inline-block;background-color:#0f172a;border:1px solid #475569;color:#ffffff;text-decoration:none;font-weight:700;padding:6px 14px;border-radius:999px;margin:3px 4px;">TikTok @oferty_co</a>
                 <a href="${escapeHtml(twitterUrl)}" style="display:inline-block;background-color:#3f3e3e;color:#ffffff;text-decoration:none;font-weight:700;padding:6px 14px;border-radius:999px;margin:3px 4px;">X @oferty_co</a>
               </p>
               ${unsubscribeHtml}
