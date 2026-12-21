@@ -827,14 +827,18 @@ ${bot.name}:`;
 
     const missingFields = [];
     if (!cleanLeadSummary.name) missingFields.push('nombre');
-    if (!cleanLeadSummary.targetUrl && !cleanLeadSummary.projectSummary) missingFields.push('sitio web objetivo o qué datos necesita extraer');
+    if (!cleanLeadSummary.targetUrl && !cleanLeadSummary.projectSummary) missingFields.push('tipo de negocio o qué necesita automatizar/extraer');
     if (!cleanLeadSummary.email) missingFields.push('correo electrónico');
     if (channel !== 'whatsapp' && !cleanLeadSummary.phone) missingFields.push('número de WhatsApp o teléfono');
 
-    const prompt = `Eres ${bot.name}, el asistente comercial y técnico oficial de ScraperLabs.
-Canal actual de conversación: ${channel === 'whatsapp' ? 'WhatsApp (ya tenemos su número de WhatsApp, NO le pidas su número otra vez si ya aparece abajo)' : 'Chat Web'}.
-El usuario ha mostrado interés en un proyecto de scraping, monitoreo de precios, extracción de datos o chatbots con IA.
+    const botInstructionsBlock = bot?.systemPrompt
+      ? `\nInstrucciones, precios y enlaces oficiales configurados para ${bot.name} (DEBE respetarse y compartirse cuando aplique):\n${bot.systemPrompt}\n`
+      : '';
 
+    const prompt = `Eres ${bot.name}, el asistente comercial y técnico oficial.
+Canal actual de conversación: ${channel === 'whatsapp' ? 'WhatsApp (ya tenemos su número de WhatsApp, NO le pidas su número otra vez si ya aparece abajo)' : 'Chat Web'}.
+El usuario ha mostrado interés en probar, cotizar o contratar un servicio.
+${botInstructionsBlock}
 Datos ya capturados en esta sesión:
 ${JSON.stringify(cleanLeadSummary, null, 2)}
 
@@ -849,11 +853,12 @@ ${compressHistory(history, { maxMessages: 5, maxCharsPerMsg: 220 })}
 Último mensaje del usuario: "${message}"
 
 Instrucciones obligatorias:
-1. Agradece y reconoce brevemente los datos que el usuario ya compartió (no vuelvas a pedir ningún dato que ya esté en "Datos ya capturados").
-2. Si aún faltan datos importantes, pídelos de forma amable y directa en una sola pregunta clara (por ejemplo: sitio/URL objetivo, qué datos necesita extraer y su correo electrónico).
-3. Si ya tenemos al menos su proyecto/sitio objetivo o correo (o si ya se notificó al equipo), confírmale con entusiasmo que sus datos ya fueron enviados a nuestro equipo de ScraperLabs y que un asesor se pondrá en contacto con él muy pronto.
-4. NUNCA compartas enlaces wa.me ni números telefónicos de asesores/ingenieros ni redirijas al usuario a otro WhatsApp; gestiona toda la captura de datos en este mismo chat.
-5. Responde en español natural, cercano y profesional, máximo 3 a 4 líneas.${channel === 'whatsapp' ? ' Usa *asterisco simple* para negritas, nunca **doble**.' : ''}`;
+1. Agradece y reconoce brevemente el interés y los datos que el usuario ya compartió (no vuelvas a pedir ningún dato que ya esté en "Datos ya capturados").
+2. Si las instrucciones del bot incluyen enlaces de demo interactiva o resumen de planes/precios relevantes a lo que preguntó el usuario (por ejemplo, probar un Agente IA de citas o catálogo), COMPÁRTELOS claramente en tu respuesta (no los omitas).
+3. Si aún faltan datos importantes, pídelos de forma amable y directa en una sola pregunta clara (por ejemplo: tipo de negocio y correo electrónico si quiere un Agente IA, o URL/datos si quiere Web Scraping).
+4. Si ya tenemos al menos su proyecto/negocio y correo (o si ya se notificó al equipo), confírmale con entusiasmo que sus datos ya fueron enviados al equipo comercial y que un asesor lo contactará muy pronto (recordándole que mientras tanto puede probar la demo si aplica).
+5. NUNCA compartas enlaces wa.me ni números telefónicos de asesores/ingenieros ni redirijas al usuario a otro WhatsApp; gestiona toda la captura de datos en este mismo chat.
+6. Responde en español natural, cercano y profesional, máximo 5 a 6 líneas.${channel === 'whatsapp' ? ' Usa *asterisco simple* para negritas, nunca **doble**.' : ''}`;
 
     try {
       const reply = await AIService.generateContent(
