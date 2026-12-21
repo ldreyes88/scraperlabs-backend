@@ -3,6 +3,12 @@
 // y nombrado de familias y productos de Oferty (usado por pipelines AI y /api/ai/enrich-product).
 
 const axios = require('axios');
+const BotKnowledgeRepository = require('../repositories/BotKnowledgeRepository');
+
+const KNOWLEDGE_ID = 'oferty-catalog-architecture-guide';
+const KNOWLEDGE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos
+let cachedKnowledgeRules = null;
+let cachedKnowledgeAt = 0;
 
 const DEFAULT_CATALOG_RULES = `# REGLAS OFICIALES DE NOMBRADO Y ESTRUCTURA DE CATÁLOGO (ESTÁNDAR OFERTY)
 
@@ -36,10 +42,12 @@ const DEFAULT_CATALOG_RULES = `# REGLAS OFICIALES DE NOMBRADO Y ESTRUCTURA DE CA
      - "{familyName} {Capacidad si varía} - {Color}" (sin duplicar la capacidad si ya figura en 'familyName').
 - Si el término de entrada menciona una variante específica (ej: "12+512GB Blanco"), ESA variante DEBE incluirse en el listado de productos y ubicarse como PRIMER elemento del array 'products'.
 
-## 3. EXCLUSIÓN MUTUA ESTRICTA ('genericSpecs' vs 'variantFields' / 'variantSpecs')
+## 3. EXCLUSIÓN MUTUA ESTRICTA Y CAPITALIZACIÓN ('genericSpecs' vs 'variantFields' / 'variantSpecs')
 - Todas las llaves de 'genericSpecs', 'variantFields', 'variantType', 'variantSpecs' y 'specs' DEBEN ir en MINÚSCULAS.
-- Si una especificación VARÍA entre productos de la familia -> va en 'variantFields' y 'variantSpecs', PROHIBIDA en 'genericSpecs'.
-- Si una especificación es FIJA para toda la familia -> va en 'genericSpecs', PROHIBIDA en 'variantFields' y 'variantSpecs'.
+- **Capitalización obligatoria de valores**: NUNCA escribas los valores de características ni de variantes en TODO MAYÚSCULAS (ej: ❌ "NEGRO TITANIO", ❌ "GRIS"). Déjalos SIEMPRE capitalizados (ej: ✅ "Negro Titanio", ✅ "Gris", ✅ "Acero Inoxidable"), preservando únicamente siglas y unidades técnicas estándar ('GB', 'TB', '5G', '4K', 'OLED', 'USB-C', 'Wi-Fi', 'macOS', 'iOS').
+- **variantFields (solo lo que CAMBIA entre SKUs)**: incluye ÚNICAMENTE atributos que realmente varían entre SKUs/precios dentro de la familia ('color', 'storage', 'ram', 'pulgadas', 'edicion', 'accesorio'). NUNCA pongas en 'variantFields' un atributo fijo idéntico en toda la familia (ej: procesador fijo o sistema operativo).
+- **genericSpecs (características FIJAS de la familia)**: pobla SIEMPRE entre 4 y 7 especificaciones técnicas fijas reales de la familia en español ('procesador' si es fijo, 'pantalla', 'sistema_operativo', 'conectividad', 'bateria', 'camara'/'puertos'). PROHIBIDO dejarlo vacío o con solo 1 campo.
+- **Exclusión mutua absoluta**: si una especificación está en 'variantFields', está PROHIBIDA en 'genericSpecs'.
 - 'product.specs' DEBE ser la unión completa de 'family.genericSpecs' + 'product.variantSpecs'.
 
 ## 4. LISTADO OFICIAL DE CATEGORÍAS (Usar SOLO estos valores exactos)
@@ -68,13 +76,91 @@ function normalizeUnits(text = '') {
     .trim();
 }
 
+const TECH_UPPER_TOKENS = new Set([
+  'GB', 'TB', 'MB', 'KB', 'RAM', 'SSD', 'HDD', 'NVME', 'CPU', 'GPU', 'NPU',
+  '5G', '4G', 'LTE', 'NFC', 'GPS', 'USB', 'USB-C', 'HDMI', 'LAN', 'OLED',
+  'AMOLED', 'QLED', 'PROLED', 'LED', 'LCD', 'IPS', 'UHD', 'FHD', 'QHD',
+  'HDR', 'HDR10', '4K', '8K', 'BTU', 'IP68', 'IP67', 'IP54', 'TV', 'OS',
+  'LG', 'HP', 'AMD', 'AI', 'XDR', 'AC', 'DC', 'RPM', 'FPS', 'W', 'V'
+]);
+
+const MIXED_BRAND_TOKENS = {
+  macos: 'macOS',
+  ios: 'iOS',
+  ipados: 'iPadOS',
+  iphone: 'iPhone',
+  ipad: 'iPad',
+  macbook: 'MacBook',
+  imac: 'iMac',
+  airpods: 'AirPods',
+  'wi-fi': 'Wi-Fi',
+  wifi: 'Wi-Fi',
+  mah: 'mAh',
+  hz: 'Hz',
+  ghz: 'GHz',
+  mhz: 'MHz',
+  mp: 'MP',
+  mpx: 'Mpx',
+  kg: 'kg',
+  cm: 'cm',
+  mm: 'mm',
+  gb: 'GB',
+  tb: 'TB',
+  btu: 'BTU',
+  playstation: 'PlayStation',
+  washtower: 'WashTower',
+  ideapad: 'IdeaPad',
+  thinkpad: 'ThinkPad',
+  magsafe: 'MagSafe'
+};
+
+const LOWER_CONNECTORS = new Set([
+  'de', 'del', 'la', 'las', 'el', 'los', 'en', 'con', 'sin', 'para', 'por', 'y', 'e', 'o', 'u', 'a', 'al', 'vía', 'via'
+]);
+
+function formatSpecValue(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = normalizeUnits(value);
+  if (!trimmed) return trimmed;
+
+  return trimmed
+    .split(' ')
+    .map((word, idx) => {
+      const cleanLower = word.toLowerCase();
+      const cleanUpper = word.toUpperCase();
+
+      const numUnit = word.match(/^(\d+(?:[.,]\d+)?)(gb|tb|mb|mah|hz|ghz|mhz|mp|mpx|btu|kg|cm|mm|w|v)$/i);
+      if (numUnit) {
+        const unitNorm = MIXED_BRAND_TOKENS[numUnit[2].toLowerCase()] || numUnit[2].toUpperCase();
+        return `${numUnit[1]}${unitNorm}`;
+      }
+
+      if (MIXED_BRAND_TOKENS[cleanLower]) return MIXED_BRAND_TOKENS[cleanLower];
+      if (TECH_UPPER_TOKENS.has(cleanUpper)) return cleanUpper;
+      if (idx > 0 && LOWER_CONNECTORS.has(cleanLower)) return cleanLower;
+
+      const lettersOnly = word.replace(/[^a-zA-ZáéíóúñÁÉÍÓÚÑ]/g, '');
+      const isAllUpper = lettersOnly.length >= 2 && lettersOnly === lettersOnly.toUpperCase();
+      const isAllLower = lettersOnly.length >= 1 && lettersOnly === lettersOnly.toLowerCase();
+
+      if (isAllUpper || isAllLower) {
+        return cleanLower.charAt(0).toUpperCase() + cleanLower.slice(1);
+      }
+      if (idx === 0) {
+        return word.charAt(0).toUpperCase() + word.slice(1);
+      }
+      return word;
+    })
+    .join(' ');
+}
+
 function normalizeObjectKeysLower(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
   const result = {};
   for (const [k, v] of Object.entries(obj)) {
     const cleanKey = String(k).toLowerCase().trim();
     if (!cleanKey) continue;
-    result[cleanKey] = typeof v === 'string' ? normalizeUnits(v) : v;
+    result[cleanKey] = typeof v === 'string' ? formatSpecValue(v) : v;
   }
   return result;
 }
@@ -85,9 +171,34 @@ class CatalogRAGService {
   }
 
   /**
-   * Retorna las reglas canónicas oficiales de estructuración y nombrado de catálogo.
+   * Retorna las reglas canónicas oficiales desde ScraperLab-BotKnowledge (fuente única en BD)
+   * con caché de 5 minutos y fallback a DEFAULT_CATALOG_RULES.
    */
   static async getKnowledgeRules() {
+    if (cachedKnowledgeRules && Date.now() - cachedKnowledgeAt < KNOWLEDGE_CACHE_TTL_MS) {
+      return cachedKnowledgeRules;
+    }
+    try {
+      const doc = await BotKnowledgeRepository.getById(KNOWLEDGE_ID);
+      if (doc) {
+        const parts = [];
+        if (doc.title) parts.push(`# ${doc.title}`);
+        if (doc.summary) parts.push(String(doc.summary).trim());
+        if (Array.isArray(doc.rules) && doc.rules.length > 0) {
+          parts.push(doc.rules.map((r) => (typeof r === 'string' ? r : JSON.stringify(r))).join('\n'));
+        } else if (typeof doc.rules === 'string' && doc.rules.trim()) {
+          parts.push(doc.rules.trim());
+        }
+        const combined = parts.join('\n\n').trim();
+        if (combined.length > 100) {
+          cachedKnowledgeRules = combined;
+          cachedKnowledgeAt = Date.now();
+          return cachedKnowledgeRules;
+        }
+      }
+    } catch (err) {
+      console.warn('[CatalogRAGService] No se pudo leer BotKnowledge, usando DEFAULT_CATALOG_RULES:', err.message);
+    }
     return DEFAULT_CATALOG_RULES;
   }
 
@@ -141,8 +252,10 @@ class CatalogRAGService {
    * Permite inyectar `liveData` ya resuelto por un nodo del pipeline (rag_search) para evitar doble llamada HTTP.
    */
   static async buildFullRAGContext({ query = '', brand = '', category = '', liveData = null } = {}) {
-    const rulesText = DEFAULT_CATALOG_RULES;
-    const liveCatalog = liveData || (await this.fetchLiveCatalogContext({ query, brand, category }));
+    const [rulesText, liveCatalog] = await Promise.all([
+      this.getKnowledgeRules(),
+      liveData ? Promise.resolve(liveData) : this.fetchLiveCatalogContext({ query, brand, category })
+    ]);
 
     const livePromptSection =
       liveCatalog?.ragPromptContext ||
