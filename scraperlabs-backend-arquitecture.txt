@@ -121,4 +121,33 @@ PLATAFORMA CENTRALIZADA DE ANALÍTICA MULTI-TENANT & CONTROL DINÁMICO DE MÓDUL
                 ├── Clientes Empresariales: allowedModules definidos por Admin
                 └── Frontend Sidebar: Renderizado adaptativo y aislamiento total de datos por tenant
 
+================================================================================
+ARQUITECTURA DE GENERACIÓN DE CATÁLOGO IA & FUENTE ÚNICA DE VERDAD (OFERTY SSOT)
+================================================================================
+
+1. Reglas Centralizadas en BD (`ScraperLab-BotKnowledge` -> `oferty-catalog-architecture-guide`, `botId: "oferty"`):
+   - Fuente única de verdad para el Bot `oferty`, los pipelines de catálogo y `/api/ai/enrich-product`.
+   - `CatalogRAGService.getKnowledgeRules()` lee dinámicamente desde DynamoDB (caché 5 min + fallback seguro).
+   - `CatalogRAGService.enforceCatalogStandards()` garantiza de forma determinista:
+     * Marca oficial al inicio de `familyName` y `familyId` consistente.
+     * Exclusión mutua estricta (`variantFields` vs `genericSpecs`).
+     * Llaves en minúsculas y valores siempre capitalizados (`formatSpecValue`, preservando siglas técnicas `GB`, `TB`, `5G`, `OLED`, `Wi-Fi`, `macOS`, `iOS`).
+
+2. Pipelines Oficiales de Catálogo para Oferty (`clientId: "oferty"`):
+   - **`catalog-hunter-first` (Generación catálogo hunter_first):**
+     [start_node] -> [hunter_discovery (HUNTER_SCRAPING mode: discovery, top 6/tienda CO)]
+                  -> [rag_search (Oferty RAG en vivo)]
+                  -> [gemini_from_hunter (gemini-2.5-flash, estructura solo variantes reales en CO)]
+   - **`catalog-gemini-first` (Generación catálogo gemini_first):**
+     [start_node] -> [rag_search] -> [gemini_cataloger (gemini-2.5-flash)]
+                  -> [hunter_verify_variants (HUNTER_VERIFY_VARIANTS: filtra variantes sin stock en CO)]
+   - **`product-hunter` (Hunter IA individual):** búsqueda multi-tienda en paralelo + scoring de homología.
+   - **`live-search-hunter`** y **`oferty-search-engine-pipeline`**: búsqueda en vivo de marketplaces Colombia.
+   - Todos los 14 marketplaces activos de Colombia en `ScraperLab-Domains` cuentan con `supportedTypes: ['detail', 'search', 'searchSpecific']`.
+
+3. Resiliencia de Salidas JSON (`src/services/AIService.js` + `src/services/hunter/HunterService.js`):
+   - `AIService.generateJSON()`: `temperature: 0.15`, `maxOutputTokens: 8192`, reparación automática de JSON (comas colgantes / caracteres de control) y reintento automático con `gemini-2.5-flash`.
+   - `HunterService.js`: sanitización de comillas en títulos de `discoverySummary` (top 20 ofertas reales).
+
+
 
