@@ -427,6 +427,56 @@ class AgentOrchestratorService {
       }
     }
 
+    // Adjuntar lista interactiva de tipo de negocio en Scrapy cuando presenta planes/demo o pregunta el rubro
+    if (!interactiveOptions && bot.botId === 'scrapy' && reply) {
+      const lowerReply = reply.toLowerCase();
+      const asksBusinessOrShowsPlans =
+        lowerReply.includes('tipo de negocio') ||
+        lowerReply.includes('probar/citas') ||
+        lowerReply.includes('plan negocio pro') ||
+        lowerReply.includes('plan starter');
+
+      if (asksBusinessOrShowsPlans) {
+        interactiveOptions = {
+          type: 'list',
+          buttonLabel: 'Elegir mi negocio',
+          sectionTitle: 'Tipo de negocio',
+          items: [
+            {
+              id: 'biz_barberia',
+              title: 'Barbería / Peluquería',
+              description: 'Agenda multi-barbero, almuerzos y festivos',
+              value: 'Tengo una barbería o peluquería y quiero el Agente IA de citas'
+            },
+            {
+              id: 'biz_salud',
+              title: 'Odontología / Médico',
+              description: 'Citas con especialistas, cambios y cancelación',
+              value: 'Tengo un consultorio odontológico o médico y quiero el Agente IA'
+            },
+            {
+              id: 'biz_spa',
+              title: 'Spa / Estética',
+              description: 'Reservas por terapeuta y recordatorios 12h',
+              value: 'Tengo un spa o centro de estética y quiero el Agente IA de citas'
+            },
+            {
+              id: 'biz_tienda',
+              title: 'Tienda / Catálogo',
+              description: 'Catálogo con stock, CSV y pedidos por WhatsApp',
+              value: 'Tengo una tienda y quiero un Agente IA con catálogo y stock'
+            },
+            {
+              id: 'biz_scraping',
+              title: 'Web Scraping / Otro',
+              description: 'Monitoreo de precios, SECOP II o a medida',
+              value: 'Quiero cotizar un proyecto de web scraping o automatización'
+            }
+          ]
+        };
+      }
+    }
+
     // Normalizar negritas nativas (*texto*) cuando el canal es WhatsApp
     if (channel === 'whatsapp' && reply) {
       const WhatsAppService = require('./WhatsAppService');
