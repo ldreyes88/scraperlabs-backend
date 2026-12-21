@@ -433,6 +433,7 @@ class AgentOrchestratorService {
       const asksBusinessOrShowsPlans =
         lowerReply.includes('tipo de negocio') ||
         lowerReply.includes('probar/citas') ||
+        lowerReply.includes('probar/pedidos') ||
         lowerReply.includes('plan negocio pro') ||
         lowerReply.includes('plan starter');
 
