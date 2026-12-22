@@ -427,17 +427,28 @@ class AgentOrchestratorService {
       }
     }
 
-    // Adjuntar lista interactiva de tipo de negocio en Scrapy cuando presenta planes/demo o pregunta el rubro
+    // Adjuntar lista interactiva de tipo de negocio en Scrapy solo si aún no eligió su rubro ni se mostró antes
     if (!interactiveOptions && bot.botId === 'scrapy' && reply) {
       const lowerReply = reply.toLowerCase();
+      const alreadyHasBusiness =
+        Boolean(session?.leadData?.company && String(session.leadData.company).trim().length > 1) ||
+        Boolean(triageResult?.entities?.company);
+      const alreadySentBusinessMenu = (conversationHistory || []).some(
+        (m) => m.role === 'assistant' && m.interactiveOptions?.buttonLabel === 'Elegir mi negocio'
+      );
+      const isAskingForEmail =
+        lowerReply.includes('correo electrónico') ||
+        lowerReply.includes('tu correo') ||
+        lowerReply.includes('compartes tu correo');
+
       const asksBusinessOrShowsPlans =
         lowerReply.includes('tipo de negocio') ||
-        lowerReply.includes('probar/citas') ||
-        lowerReply.includes('probar/pedidos') ||
+        lowerReply.includes('agentes-ia/citas') ||
+        lowerReply.includes('agentes-ia/pedidos') ||
         lowerReply.includes('plan negocio pro') ||
         lowerReply.includes('plan starter');
 
-      if (asksBusinessOrShowsPlans) {
+      if (!alreadyHasBusiness && !alreadySentBusinessMenu && !isAskingForEmail && asksBusinessOrShowsPlans) {
         interactiveOptions = {
           type: 'list',
           buttonLabel: 'Elegir mi negocio',
