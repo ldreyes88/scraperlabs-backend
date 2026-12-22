@@ -28,7 +28,7 @@ const buildDemoPayload = (serviceResult) => {
             ? !/(sin stock|agotado|out of stock|outofstock|out_of_stock|no disponible|discontinued|soldout|sold out)/i.test(availability)
             : undefined)));
 
-  const isSuccess = raw?.success !== false && currentPrice > 0;
+  const isSuccess = raw?.success !== false && (currentPrice > 0 || inStock === false);
 
   return {
     success: isSuccess,

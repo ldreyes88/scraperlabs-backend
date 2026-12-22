@@ -354,6 +354,9 @@ function normalizeVtexProduct(product, storeCfg, options = {}) {
     ? `${storeCfg.publicHost}/${product.linkText}/p`
     : (product.link || '').replace(/https?:\/\/[^/]+/, storeCfg.publicHost));
 
+  const availableQty = toSafeNumber(co.AvailableQuantity ?? co.availableQuantity, 0);
+  const inStock = availableQty > 0 && currentPrice > 0;
+
   return {
     title: product.productName || targetItem.nameComplete || targetItem.name || '',
     brand: product.brand || '',
@@ -364,7 +367,8 @@ function normalizeVtexProduct(product, storeCfg, options = {}) {
     seller: selectedSeller?.sellerName || storeCfg.name,
     pay_options,
     url: productUrl,
-    availability: toSafeNumber(co.AvailableQuantity, 0) > 0
+    inStock,
+    availability: inStock ? 'Disponible' : 'Producto agotado'
   };
 }
 
@@ -405,7 +409,7 @@ async function fetchVtexProductByUrl(url) {
         if (!Array.isArray(data) || data.length === 0) continue;
 
         const normalized = normalizeVtexProduct(data[0], storeCfg, { skuId, originalUrl: url });
-        if (normalized && normalized.currentPrice > 0) {
+        if (normalized && (normalized.currentPrice > 0 || normalized.inStock === false)) {
           return normalized;
         }
       } catch (_) {

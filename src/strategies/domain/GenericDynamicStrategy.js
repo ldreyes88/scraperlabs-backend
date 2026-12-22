@@ -21,13 +21,19 @@ class GenericDynamicStrategy extends BaseDomainStrategy {
       if (vtexStore) {
         if (scrapeType === 'detail') {
           const vtexData = await fetchVtexProductByUrl(url);
-          if (vtexData && vtexData.currentPrice > 0) {
+          if (vtexData && (vtexData.currentPrice > 0 || vtexData.inStock === false)) {
+            const peerValidationDetails = {
+              ...(Array.isArray(domainConfig.peerPrices) && domainConfig.peerPrices.length > 0 ? { peerPrices: domainConfig.peerPrices } : {}),
+              ...(Number(domainConfig.referencePrice) > 0 ? { referencePrice: Number(domainConfig.referencePrice) } : {}),
+              ...(domainConfig.outlierMinRatio !== undefined ? { outlierMinRatio: domainConfig.outlierMinRatio } : {}),
+              ...(domainConfig.outlierMaxRatio !== undefined ? { outlierMaxRatio: domainConfig.outlierMaxRatio } : {})
+            };
             return this.formatResponse({
               success: true,
               marketplace: domainConfig.domainId || vtexStore.domainId,
               method: `${method}+VTEX-Direct`,
               url,
-              details: { ...vtexData, countryCode: domainConfig.countryCode || 'CO' }
+              details: { ...vtexData, ...peerValidationDetails, countryCode: domainConfig.countryCode || 'CO' }
             });
           }
         } else if (scrapeType === 'search' || scrapeType === 'searchSpecific') {
@@ -226,6 +232,16 @@ class GenericDynamicStrategy extends BaseDomainStrategy {
           $('meta[itemprop="availability"]').attr('content') ||
           $('meta[property="product:availability"]').attr('content') ||
           undefined;
+      }
+
+      // Fallback conservador en DOM cuando no hay precio activo y la página declara explícitamente agotado/no disponible
+      const parsedCurrentPrice = extractedData.currentPrice ? this.cleanPrice(extractedData.currentPrice) : 0;
+      if (!extractedData.availability && extractedData.inStock === undefined && parsedCurrentPrice === 0) {
+        const bodyText = $('main, [role="main"], #__next, body').first().text().replace(/\s+/g, ' ').slice(0, 6000);
+        if (/(producto no disponible|este producto no est[aá] disponible|no disponible en este momento|agotado temporalmente|sin existencias|sin stock)/i.test(bodyText)) {
+          extractedData.inStock = false;
+          extractedData.availability = 'Producto agotado';
+        }
       }
 
       // Fallback universal para título siempre que falte o sea inválido
