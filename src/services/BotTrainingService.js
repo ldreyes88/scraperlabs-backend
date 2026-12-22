@@ -35,77 +35,99 @@ class BotTrainingService {
 
     console.log(`[BotTrainingService] Iniciando entrenamiento para bot ${botId} (${bot.name || 'Sin nombre'}) con ${targetUrls.length} URLs`);
 
-    if (replaceExisting) {
-      console.log(`[BotTrainingService] Limpiando conocimiento previo de bot ${botId}`);
-      await BotKnowledgeRepository.deleteByBotId(botId);
-    }
+    try {
+      if (replaceExisting) {
+        console.log(`[BotTrainingService] Limpiando conocimiento previo de bot ${botId}`);
+        await BotKnowledgeRepository.deleteByBotId(botId);
+      }
 
-    const processedPages = [];
-    const allFaqs = [];
-    const allServices = [];
+      const processedPages = [];
+      const allFaqs = [];
+      const allServices = [];
 
-    for (const url of targetUrls) {
-      try {
-        console.log(`[BotTrainingService] Raspando y procesando URL: ${url}`);
-        const pageData = await this.scrapeAndCleanUrl(url);
+      // Procesar URLs en lotes paralelos para evitar timeouts en API Gateway / Lambda
+      const CONCURRENCY = 5;
+      for (let i = 0; i < targetUrls.length; i += CONCURRENCY) {
+        const batch = targetUrls.slice(i, i + CONCURRENCY);
+        const batchResults = await Promise.allSettled(
+          batch.map(async (url) => {
+            console.log(`[BotTrainingService] Raspando y procesando URL: ${url}`);
+            const pageData = await this.scrapeAndCleanUrl(url);
 
-        if (!pageData.text || pageData.text.length < 50) {
-          console.warn(`[BotTrainingService] Contenido insuficiente en ${url}, omitiendo.`);
-          continue;
+            if (!pageData.text || pageData.text.length < 50) {
+              console.warn(`[BotTrainingService] Contenido insuficiente en ${url}, omitiendo.`);
+              return null;
+            }
+
+            // Estructurar con Gemini Flash Lite
+            const extracted = await this.extractStructuredKnowledge(pageData, bot, customInstructions, options);
+
+            // Guardar conocimiento en DynamoDB
+            const knowledgeItem = await BotKnowledgeRepository.create({
+              botId,
+              sourceUrl: url,
+              title: pageData.title || extracted.pageTitle || url,
+              summary: extracted.businessSummary || '',
+              services: extracted.keyOfferings || [],
+              faqs: extracted.faqs || [],
+              contactInfo: extracted.contactInfo || {},
+              rawExcerpt: pageData.text.slice(0, 1500)
+            });
+
+            return { knowledgeItem, extracted };
+          })
+        );
+
+        for (let idx = 0; idx < batchResults.length; idx++) {
+          const res = batchResults[idx];
+          if (res.status === 'fulfilled' && res.value) {
+            const { knowledgeItem, extracted } = res.value;
+            processedPages.push(knowledgeItem);
+            if (Array.isArray(extracted.faqs)) allFaqs.push(...extracted.faqs);
+            if (Array.isArray(extracted.keyOfferings)) allServices.push(...extracted.keyOfferings);
+          } else if (res.status === 'rejected') {
+            console.error(`[BotTrainingService] Error procesando URL ${batch[idx]}:`, res.reason?.message || res.reason);
+          }
         }
-
-        // Estructurar con Gemini Flash Lite
-        const extracted = await this.extractStructuredKnowledge(pageData, bot, customInstructions, options);
-
-        // Guardar conocimiento en DynamoDB
-        const knowledgeItem = await BotKnowledgeRepository.create({
-          botId,
-          sourceUrl: url,
-          title: pageData.title || extracted.pageTitle || url,
-          summary: extracted.businessSummary || '',
-          services: extracted.keyOfferings || [],
-          faqs: extracted.faqs || [],
-          contactInfo: extracted.contactInfo || {},
-          rawExcerpt: pageData.text.slice(0, 1500)
-        });
-
-        processedPages.push(knowledgeItem);
-        if (Array.isArray(extracted.faqs)) allFaqs.push(...extracted.faqs);
-        if (Array.isArray(extracted.keyOfferings)) allServices.push(...extracted.keyOfferings);
-
-      } catch (err) {
-        console.error(`[BotTrainingService] Error procesando URL ${url}:`, err.message);
       }
-    }
 
-    if (processedPages.length === 0) {
-      await BotRepository.update(botId, { status: 'failed' });
-      throw new Error('No se pudo extraer contenido válido de ninguna de las URLs proporcionadas.');
-    }
+      if (processedPages.length === 0) {
+        await BotRepository.update(botId, { status: 'failed' });
+        throw new Error('No se pudo extraer contenido válido de ninguna de las URLs proporcionadas.');
+      }
 
-    // Generar System Prompt optimizado para el bot
-    const compiledKnowledge = await this.getKnowledgeContext(botId);
-    const generatedSystemPrompt = this.buildSystemPrompt(bot, compiledKnowledge, customInstructions);
+      // Generar System Prompt optimizado para el bot
+      const compiledKnowledge = await this.getKnowledgeContext(botId);
+      const generatedSystemPrompt = this.buildSystemPrompt(bot, compiledKnowledge, customInstructions);
 
-    // Actualizar bot como activo
-    const updatedBot = await BotRepository.update(botId, {
-      status: 'active',
-      systemPrompt: bot.systemPrompt || generatedSystemPrompt,
-      trainingSummary: {
+      // Actualizar bot como activo
+      const updatedBot = await BotRepository.update(botId, {
+        status: 'active',
+        systemPrompt: bot.systemPrompt || generatedSystemPrompt,
+        trainingSummary: {
+          pagesProcessed: processedPages.length,
+          totalFaqs: allFaqs.length,
+          totalServices: allServices.length,
+          completedAt: nowColombiaISO()
+        }
+      });
+
+      console.log(`[BotTrainingService] Entrenamiento completado con éxito para bot ${botId} (${processedPages.length}/${targetUrls.length} URLs)`);
+      return {
+        success: true,
+        bot: updatedBot,
         pagesProcessed: processedPages.length,
-        totalFaqs: allFaqs.length,
-        totalServices: allServices.length,
-        completedAt: nowColombiaISO()
+        faqsExtracted: allFaqs.length
+      };
+    } catch (error) {
+      // Garantizar que el bot nunca quede atrapado en estado 'training'
+      try {
+        await BotRepository.update(botId, { status: 'failed' });
+      } catch (statusErr) {
+        console.error(`[BotTrainingService] No se pudo marcar bot ${botId} como failed:`, statusErr.message);
       }
-    });
-
-    console.log(`[BotTrainingService] Entrenamiento completado con éxito para bot ${botId}`);
-    return {
-      success: true,
-      bot: updatedBot,
-      pagesProcessed: processedPages.length,
-      faqsExtracted: allFaqs.length
-    };
+      throw error;
+    }
   }
 
   /**
@@ -118,7 +140,7 @@ class BotTrainingService {
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8'
       },
-      timeout: 25000,
+      timeout: 12000,
       maxRedirects: 5
     });
 

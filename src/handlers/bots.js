@@ -401,14 +401,11 @@ exports.trainBot = async (req, res, next) => {
       userEmail: req.user?.email || req.tenant?.email || ''
     };
 
-    // Iniciar el entrenamiento en background o síncrono si se solicita
-    const isSync = req.query.sync === 'true';
+    // En AWS Lambda las promesas en background se congelan al retornar la respuesta HTTP;
+    // por eso ejecutamos con await por defecto (ahora con lotes paralelos rápidos).
+    const isAsync = req.query.async === 'true' && !process.env.AWS_LAMBDA_FUNCTION_NAME;
 
-    if (isSync) {
-      const result = await BotTrainingService.trainBotFromUrls(botId, urlsToTrain, trainingOptions);
-      return res.json(result);
-    } else {
-      // Disparar en background
+    if (isAsync) {
       BotTrainingService.trainBotFromUrls(botId, urlsToTrain, trainingOptions).catch(err => {
         console.error(`[TrainBot Error] Falló entrenamiento background para ${botId}:`, err);
       });
@@ -419,6 +416,12 @@ exports.trainBot = async (req, res, next) => {
         targetUrls: urlsToTrain
       });
     }
+
+    const result = await BotTrainingService.trainBotFromUrls(botId, urlsToTrain, trainingOptions);
+    return res.json({
+      ...result,
+      message: `Entrenamiento completado (${result.pagesProcessed}/${urlsToTrain.length} URLs procesadas)`
+    });
   } catch (error) {
     next(error);
   }
