@@ -217,7 +217,7 @@ class EmailCampaignService {
       name: 'Campaña de bienvenida a Oferty',
       description:
         'Correo oficial de bienvenida a Oferty Colombia para usuarios nuevos y antiguos a los que aún no se les ha enviado.',
-      subject: '🎉 ¡Bienvenido a Oferty Colombia! Empieza a comprar siempre al mejor precio',
+      subject: 'Bienvenido a Oferty Colombia — compara precios en tiempo real',
       preheader:
         'Compara precios en tiempo real en Éxito, Alkosto, Falabella, Ktronix y Mercado Libre. Activa alertas y ahorra de verdad.',
       templateType: 'built_in',

@@ -309,7 +309,7 @@ function renderOfertyWelcome(data = {}, brand) {
   const darkFooter = brand.darkColor || '#2c2b2b';
   const websiteUrl = data.websiteUrl || brand.websiteUrl || 'https://oferty.com.co';
   const ofertasUrl = data.ctaUrl || `${websiteUrl.replace(/\/$/, '')}/ofertas`;
-  const logoUrl = brand.logoUrl || 'https://influenty-media.s3.us-east-1.amazonaws.com/logos/oferty.png';
+  const logoUrl = brand.logoUrl || 'https://oferty.com.co/images/logo-oferty.png';
   const instagramUrl = brand.instagramUrl || 'https://www.instagram.com/oferty_co';
   const facebookUrl = brand.facebookUrl || 'https://www.facebook.com/ofertyco';
   const tiktokUrl = brand.tiktokUrl || 'https://www.tiktok.com/@oferty_co';
@@ -319,8 +319,8 @@ function renderOfertyWelcome(data = {}, brand) {
   const subject =
     data.subject ||
     (firstName
-      ? `🎉 ¡Bienvenido a Oferty, ${firstName}! Empieza a comprar siempre al mejor precio`
-      : '🎉 ¡Bienvenido a Oferty Colombia! Empieza a comprar siempre al mejor precio');
+      ? `Bienvenido a Oferty, ${firstName} — compara precios en tiempo real`
+      : 'Bienvenido a Oferty Colombia — compara precios en tiempo real');
 
   const preheader =
     data.preheader ||
@@ -426,7 +426,7 @@ function renderOfertyWelcome(data = {}, brand) {
                 </tr>
               </table>
               <p style="margin:14px 0 0 0;font-size:12px;color:rgba(255,255,255,0.82);">
-                100% gratis · Precios verificados en vivo · Sin descuentos inflados
+                Sin costo · Precios verificados en vivo · Histórico real de descuentos
               </p>
             </td>
           </tr>
