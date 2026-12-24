@@ -12,12 +12,14 @@ class WhatsAppService {
     const channelConfig = bot?.channels?.whatsapp || {};
     
     const phoneNumberId = channelConfig.phoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID || '';
+    const wabaId = channelConfig.wabaId || process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '';
     const accessToken = channelConfig.accessToken || process.env.WHATSAPP_ACCESS_TOKEN || '';
     const verifyToken = channelConfig.verifyToken || process.env.WHATSAPP_VERIFY_TOKEN || 'scraperlabs_whatsapp_verify_token';
     const apiVersion = channelConfig.apiVersion || process.env.WHATSAPP_API_VERSION || 'v21.0';
 
     return {
       phoneNumberId,
+      wabaId,
       accessToken,
       verifyToken,
       apiVersion,
@@ -484,6 +486,364 @@ class WhatsAppService {
       );
       return {
         synced: false,
+        status: error.response?.status,
+        error: typeof metaErr === 'string' ? metaErr : JSON.stringify(metaErr)
+      };
+    }
+  }
+
+  /**
+   * Lista los números telefónicos registrados en una WABA de Meta.
+   */
+  static async listWabaPhoneNumbers({ wabaId = '', accessToken = '', apiVersion = '' } = {}) {
+    const resolvedWabaId = String(wabaId || process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '').trim();
+    const resolvedToken = String(accessToken || process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+    const resolvedVersion = String(apiVersion || process.env.WHATSAPP_API_VERSION || 'v21.0').trim();
+
+    if (!resolvedWabaId || !resolvedToken) {
+      return {
+        success: false,
+        error: 'Falta WHATSAPP_BUSINESS_ACCOUNT_ID (WABA ID) o WHATSAPP_ACCESS_TOKEN configurado.'
+      };
+    }
+
+    const url = `https://graph.facebook.com/${resolvedVersion}/${resolvedWabaId}/phone_numbers`;
+    try {
+      const response = await axios.get(url, {
+        params: {
+          fields: 'id,display_phone_number,verified_name,quality_rating,code_verification_status,name_status,status'
+        },
+        headers: {
+          Authorization: `Bearer ${resolvedToken}`
+        },
+        timeout: 20000
+      });
+
+      return {
+        success: true,
+        wabaId: resolvedWabaId,
+        data: Array.isArray(response.data?.data) ? response.data.data : []
+      };
+    } catch (error) {
+      const metaErr = error.response?.data?.error?.message || error.response?.data || error.message;
+      return {
+        success: false,
+        status: error.response?.status,
+        error: typeof metaErr === 'string' ? metaErr : JSON.stringify(metaErr)
+      };
+    }
+  }
+
+  /**
+   * Crea/agrega un nuevo número telefónico en la WABA de Meta (Paso 1 del alta).
+   * Retorna el `phoneNumberId` generado por Meta.
+   */
+  static async addPhoneNumberToWaba({
+    bot = null,
+    wabaId = '',
+    cc = '57',
+    phoneNumber = '',
+    verifiedName = '',
+    accessToken = ''
+  }) {
+    const credentials = this.getWhatsAppCredentials(bot);
+    const resolvedWabaId = String(wabaId || credentials.wabaId || '').trim();
+    const resolvedToken = String(accessToken || credentials.accessToken || '').trim();
+    const cleanCc = String(cc || '57').replace(/\D/g, '');
+    const cleanLocal = String(phoneNumber || '').replace(/\D/g, '');
+    const cleanName = String(verifiedName || bot?.name || '').trim();
+
+    if (!resolvedWabaId || !resolvedToken) {
+      return {
+        success: false,
+        error: 'Falta WHATSAPP_BUSINESS_ACCOUNT_ID (WABA ID) o Access Token de Meta.'
+      };
+    }
+    if (!cleanCc || !cleanLocal || cleanLocal.length < 7) {
+      return {
+        success: false,
+        error: 'Indicativo (cc) y número telefónico local son obligatorios.'
+      };
+    }
+    if (!cleanName || cleanName.length < 3) {
+      return {
+        success: false,
+        error: 'El nombre visible de negocio (verified_name) debe tener al menos 3 caracteres.'
+      };
+    }
+
+    const url = `https://graph.facebook.com/${credentials.apiVersion}/${resolvedWabaId}/phone_numbers`;
+    try {
+      const response = await axios.post(
+        url,
+        {
+          cc: cleanCc,
+          phone_number: cleanLocal,
+          verified_name: cleanName,
+          migrate_phone_number: false
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${resolvedToken}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: 20000
+        }
+      );
+
+      return {
+        success: true,
+        wabaId: resolvedWabaId,
+        phoneNumberId: response.data?.id || '',
+        fullPhoneNumber: `${cleanCc}${cleanLocal}`,
+        verifiedName: cleanName,
+        data: response.data
+      };
+    } catch (error) {
+      const metaErr = error.response?.data?.error?.message || error.response?.data || error.message;
+      return {
+        success: false,
+        status: error.response?.status,
+        error: typeof metaErr === 'string' ? metaErr : JSON.stringify(metaErr)
+      };
+    }
+  }
+
+  /**
+   * Solicita el código de verificación OTP (SMS o VOICE) a Meta (Paso 2).
+   */
+  static async requestVerificationCode({
+    bot = null,
+    phoneNumberId = '',
+    codeMethod = 'SMS',
+    language = 'es',
+    accessToken = ''
+  }) {
+    const credentials = this.getWhatsAppCredentials(bot);
+    const resolvedPhoneId = String(phoneNumberId || credentials.phoneNumberId || '').trim();
+    const resolvedToken = String(accessToken || credentials.accessToken || '').trim();
+    const method = String(codeMethod || 'SMS').toUpperCase() === 'VOICE' ? 'VOICE' : 'SMS';
+
+    if (!resolvedPhoneId || !resolvedToken) {
+      return { success: false, error: 'Falta Phone Number ID o Access Token de Meta.' };
+    }
+
+    const url = `https://graph.facebook.com/${credentials.apiVersion}/${resolvedPhoneId}/request_code`;
+    try {
+      const response = await axios.post(
+        url,
+        {
+          code_method: method,
+          language: language || 'es'
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${resolvedToken}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: 20000
+        }
+      );
+
+      return {
+        success: true,
+        phoneNumberId: resolvedPhoneId,
+        codeMethod: method,
+        data: response.data
+      };
+    } catch (error) {
+      const metaErr = error.response?.data?.error?.message || error.response?.data || error.message;
+      return {
+        success: false,
+        status: error.response?.status,
+        error: typeof metaErr === 'string' ? metaErr : JSON.stringify(metaErr)
+      };
+    }
+  }
+
+  /**
+   * Valida el código OTP de 6 dígitos recibido por SMS o llamada (Paso 3).
+   */
+  static async verifyCode({ bot = null, phoneNumberId = '', code = '', accessToken = '' }) {
+    const credentials = this.getWhatsAppCredentials(bot);
+    const resolvedPhoneId = String(phoneNumberId || credentials.phoneNumberId || '').trim();
+    const resolvedToken = String(accessToken || credentials.accessToken || '').trim();
+    const cleanCode = String(code || '').replace(/\D/g, '');
+
+    if (!resolvedPhoneId || !resolvedToken) {
+      return { success: false, error: 'Falta Phone Number ID o Access Token de Meta.' };
+    }
+    if (cleanCode.length !== 6) {
+      return { success: false, error: 'El código de verificación debe tener exactamente 6 dígitos.' };
+    }
+
+    const url = `https://graph.facebook.com/${credentials.apiVersion}/${resolvedPhoneId}/verify_code`;
+    try {
+      const response = await axios.post(
+        url,
+        { code: cleanCode },
+        {
+          headers: {
+            Authorization: `Bearer ${resolvedToken}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: 20000
+        }
+      );
+
+      return {
+        success: true,
+        phoneNumberId: resolvedPhoneId,
+        data: response.data
+      };
+    } catch (error) {
+      const metaErr = error.response?.data?.error?.message || error.response?.data || error.message;
+      return {
+        success: false,
+        status: error.response?.status,
+        error: typeof metaErr === 'string' ? metaErr : JSON.stringify(metaErr)
+      };
+    }
+  }
+
+  /**
+   * Registra/activa el número en WhatsApp Cloud API con su PIN 2FA de 6 dígitos (Paso 4).
+   */
+  static async registerPhoneNumber({ bot = null, phoneNumberId = '', pin = '', accessToken = '' }) {
+    const credentials = this.getWhatsAppCredentials(bot);
+    const resolvedPhoneId = String(phoneNumberId || credentials.phoneNumberId || '').trim();
+    const resolvedToken = String(accessToken || credentials.accessToken || '').trim();
+    const cleanPin = String(pin || bot?.channels?.whatsapp?.twoStepPin || '').replace(/\D/g, '');
+
+    if (!resolvedPhoneId || !resolvedToken) {
+      return { success: false, error: 'Falta Phone Number ID o Access Token de Meta.' };
+    }
+    if (cleanPin.length !== 6) {
+      return { success: false, error: 'El PIN 2FA debe tener exactamente 6 dígitos numéricos.' };
+    }
+
+    const url = `https://graph.facebook.com/${credentials.apiVersion}/${resolvedPhoneId}/register`;
+    try {
+      const response = await axios.post(
+        url,
+        {
+          messaging_product: 'whatsapp',
+          pin: cleanPin
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${resolvedToken}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: 20000
+        }
+      );
+
+      return {
+        success: true,
+        phoneNumberId: resolvedPhoneId,
+        data: response.data
+      };
+    } catch (error) {
+      const metaErr = error.response?.data?.error?.message || error.response?.data || error.message;
+      return {
+        success: false,
+        status: error.response?.status,
+        error: typeof metaErr === 'string' ? metaErr : JSON.stringify(metaErr)
+      };
+    }
+  }
+
+  /**
+   * Consulta el estado actual del número en Meta (calidad, verificación, estado del nombre).
+   */
+  static async getPhoneNumberStatus({ bot = null, phoneNumberId = '', accessToken = '' }) {
+    const credentials = this.getWhatsAppCredentials(bot);
+    const resolvedPhoneId = String(phoneNumberId || credentials.phoneNumberId || '').trim();
+    const resolvedToken = String(accessToken || credentials.accessToken || '').trim();
+
+    if (!resolvedPhoneId || !resolvedToken) {
+      return { success: false, error: 'Falta Phone Number ID o Access Token de Meta.' };
+    }
+
+    const url = `https://graph.facebook.com/${credentials.apiVersion}/${resolvedPhoneId}`;
+    try {
+      const response = await axios.get(url, {
+        params: {
+          fields: 'id,display_phone_number,verified_name,quality_rating,code_verification_status,name_status,status'
+        },
+        headers: {
+          Authorization: `Bearer ${resolvedToken}`
+        },
+        timeout: 20000
+      });
+
+      return {
+        success: true,
+        data: response.data
+      };
+    } catch (error) {
+      const metaErr = error.response?.data?.error?.message || error.response?.data || error.message;
+      return {
+        success: false,
+        status: error.response?.status,
+        error: typeof metaErr === 'string' ? metaErr : JSON.stringify(metaErr)
+      };
+    }
+  }
+
+  /**
+   * Actualiza los campos del perfil de WhatsApp Business (about, descripción, vertical, web, correo, dirección).
+   */
+  static async updateBusinessProfile({
+    bot = null,
+    phoneNumberId = '',
+    about,
+    description,
+    vertical,
+    email,
+    address,
+    websites,
+    accessToken = ''
+  }) {
+    const credentials = this.getWhatsAppCredentials(bot);
+    const resolvedPhoneId = String(phoneNumberId || credentials.phoneNumberId || '').trim();
+    const resolvedToken = String(accessToken || credentials.accessToken || '').trim();
+
+    if (!resolvedPhoneId || !resolvedToken) {
+      return { success: false, error: 'Falta Phone Number ID o Access Token de Meta.' };
+    }
+
+    const payload = { messaging_product: 'whatsapp' };
+    if (typeof about === 'string' && about.trim()) payload.about = about.trim().slice(0, 139);
+    if (typeof description === 'string' && description.trim()) payload.description = description.trim().slice(0, 512);
+    if (typeof vertical === 'string' && vertical.trim()) payload.vertical = vertical.trim().toUpperCase();
+    if (typeof email === 'string' && email.trim()) payload.email = email.trim().slice(0, 128);
+    if (typeof address === 'string' && address.trim()) payload.address = address.trim().slice(0, 256);
+    if (Array.isArray(websites)) {
+      const cleanWebsites = websites.map((w) => String(w || '').trim()).filter(Boolean).slice(0, 2);
+      if (cleanWebsites.length > 0) payload.websites = cleanWebsites;
+    }
+
+    const url = `https://graph.facebook.com/${credentials.apiVersion}/${resolvedPhoneId}/whatsapp_business_profile`;
+    try {
+      const response = await axios.post(url, payload, {
+        headers: {
+          Authorization: `Bearer ${resolvedToken}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 20000
+      });
+
+      return {
+        success: true,
+        phoneNumberId: resolvedPhoneId,
+        data: response.data
+      };
+    } catch (error) {
+      const metaErr = error.response?.data?.error?.message || error.response?.data || error.message;
+      return {
+        success: false,
         status: error.response?.status,
         error: typeof metaErr === 'string' ? metaErr : JSON.stringify(metaErr)
       };

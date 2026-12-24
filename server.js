@@ -223,6 +223,15 @@ app.post('/api/bots/:botId/avatar', verifyAuth, resolveTenant, botsHandler.uploa
 app.delete('/api/bots/:botId', verifyAuth, resolveTenant, botsHandler.deleteBot);
 app.post('/api/bots/:botId/train', verifyAuth, resolveTenant, botsHandler.trainBot);
 
+// 📱 WhatsApp Cloud API — Provisioning WABA y Perfil de Negocio
+app.get('/api/whatsapp/waba/numbers', verifyAuth, resolveTenant, whatsappHandler.listWabaNumbers);
+app.post('/api/bots/:botId/whatsapp/provision', verifyAuth, resolveTenant, whatsappHandler.provisionBotNumber);
+app.post('/api/bots/:botId/whatsapp/request-code', verifyAuth, resolveTenant, whatsappHandler.requestBotVerificationCode);
+app.post('/api/bots/:botId/whatsapp/verify-code', verifyAuth, resolveTenant, whatsappHandler.verifyBotCode);
+app.post('/api/bots/:botId/whatsapp/register', verifyAuth, resolveTenant, whatsappHandler.registerBotNumber);
+app.get('/api/bots/:botId/whatsapp/status', verifyAuth, resolveTenant, whatsappHandler.getBotWhatsAppStatus);
+app.put('/api/bots/:botId/whatsapp/profile', verifyAuth, resolveTenant, whatsappHandler.updateBotWhatsAppProfile);
+
 // 🧩 Módulos Operativos Multi-Tenant (Single-Table ScraperLab-BotRecords: Citas, Productos, Pedidos)
 app.get('/api/bots/:botId/operations/config', verifyAuth, resolveTenant, botOperationsHandler.getOperationsConfig);
 app.put('/api/bots/:botId/operations/config', verifyAuth, resolveTenant, botOperationsHandler.updateOperationsConfig);
