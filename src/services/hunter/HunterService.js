@@ -9,6 +9,7 @@
 const ScraperService = require('../ScraperService');
 const { calculateHomologyScore } = require('../../utils/HomologyMatcher');
 const { filterPriceOutliers } = require('../../utils/PriceOutlierFilter');
+const { clusterHomologousOffers } = require('../../utils/ProductClusterMatcher');
 const { searchVtexProducts } = require('../../utils/vtex');
 const { resolveMarketplace } = require('./MarketplaceConfigResolver');
 const {
@@ -293,7 +294,11 @@ class HunterService {
   async runHunterSearch(node, state) {
     const query = state.input?.query || state.input?.name || state.input?.product_family_name || '';
     const isDiscoveryMode = node.config?.mode === 'discovery' || Boolean(state.input?.discoveryMode);
-    const limitPerMarket = Number(node.config?.limitPerMarket || (isDiscoveryMode ? 6 : 3));
+    const isLiveClusterMode = !isDiscoveryMode && (
+      node.config?.clusterMode === true ||
+      (state.input?.mode === 'live_realtime' && !state.input?.productId && state.input?.action !== 'update_existing')
+    );
+    const limitPerMarket = Number(node.config?.limitPerMarket || (isDiscoveryMode || isLiveClusterMode ? 6 : 3));
     const rawMarkets = state.input?.marketplaces || node.config?.marketplaces || ['exito', 'alkosto', 'mercadolibre'];
 
     const targetMarkets = Array.isArray(rawMarkets)
@@ -302,7 +307,7 @@ class HunterService {
 
     const { searchTerms, colorSpec, specs, variantSpecs } = enrichSearchTerms(query, state.input);
     const hasVariants = Boolean(colorSpec) || Object.keys(variantSpecs).length > 0;
-    const effectiveLimit = hasVariants ? Math.max(limitPerMarket, 6) : limitPerMarket;
+    const effectiveLimit = (hasVariants || isLiveClusterMode) ? Math.max(limitPerMarket, 6) : limitPerMarket;
 
     console.log(`[Hunter] Iniciando búsqueda multi-sitio en paralelo para: "${searchTerms}" (Original: "${query}")`, targetMarkets);
 
@@ -371,6 +376,26 @@ class HunterService {
         if (!candidates.length) return null;
 
         if (isDiscoveryMode) {
+          // En modo discovery (hunter_first), aplicamos el filtro central de HomologyMatcher
+          // para descartar accesorios, "para <producto>", reacondicionados y dispositivos cruzados
+          // antes de enviar discoverySummary a Gemini.
+          const validItems = candidates
+            .filter(c => {
+              if (Number(c.currentPrice) <= 0) return false;
+              const check = calculateHomologyScore(baseProductInfo, c, { threshold: 1, openSearchThreshold: 1 });
+              if (!check.isMatch && check.score === 0) {
+                console.log(`[Hunter/Discovery] 🚫 Descartado en ${key}: "${c.name}" (${check.reasons[0]})`);
+                return false;
+              }
+              return true;
+            })
+            .map(c => ({ ...c, success: true, storeKey: key, scrapedTitle: c.name }));
+          return validItems.length > 0 ? validItems : null;
+        }
+
+        if (isLiveClusterMode) {
+          // En Search Live abierto, devolvemos todos los candidatos con precio válido de la tienda
+          // para que ProductClusterMatcher los filtre y agrupe en productos similares limpios.
           const validItems = candidates
             .filter(c => Number(c.currentPrice) > 0)
             .map(c => ({ ...c, success: true, storeKey: key, scrapedTitle: c.name }));
@@ -406,17 +431,40 @@ class HunterService {
       });
 
       const settled = await Promise.all(promises);
-      const rawMarketplacesFound = isDiscoveryMode
+      const rawMarketplacesFound = (isDiscoveryMode || isLiveClusterMode)
         ? settled.filter(Boolean).flat()
         : settled.filter(Boolean);
 
-      // Control estadístico de outliers de precio entre comparaciones de distintas tiendas
-      // (solo en modo homólogo, donde todas las ofertas corresponden al mismo producto)
+      // Control estadístico y clustering de ofertas
       let marketplacesFound = rawMarketplacesFound;
+      let productGroups = [];
       let discardedOutliers = [];
       let priceConsensus = null;
+      let clusterStats = null;
 
-      if (!isDiscoveryMode && rawMarketplacesFound.length > 0) {
+      if (isLiveClusterMode && rawMarketplacesFound.length > 0) {
+        const homologyOptions = node.config?.homology || {};
+        const outlierCfg = node.config?.priceOutlier || {};
+        const clustered = clusterHomologousOffers(rawMarketplacesFound, {
+          queryBase: baseProductInfo,
+          queryThreshold: homologyOptions.threshold || 60,
+          openSearchThreshold: homologyOptions.openSearchThreshold || 50,
+          clusterThreshold: homologyOptions.clusterThreshold || 65,
+          maxGroups: Number(node.config?.maxGroups || 6),
+          priceOutlier: outlierCfg
+        });
+
+        productGroups = clustered.groups;
+        marketplacesFound = productGroups[0]?.offers || [];
+        discardedOutliers = clustered.discarded;
+        priceConsensus = productGroups[0]?.priceConsensus || null;
+        clusterStats = clustered.stats;
+
+        console.log(
+          `[Hunter/Cluster] 🎯 "${searchTerms}": ${productGroups.length} producto(s) similares agrupados ` +
+          `(${clustered.stats.eligibleCount} elegibles, ${clustered.stats.discardedCount} descartados)`
+        );
+      } else if (!isDiscoveryMode && rawMarketplacesFound.length > 0) {
         const outlierCfg = node.config?.priceOutlier || {};
         const filtered = filterPriceOutliers(rawMarketplacesFound, {
           ...outlierCfg,
@@ -467,6 +515,8 @@ class HunterService {
         giftRecommendation: null,
         marketplacesFound,
         totalMarketsFound: marketplacesFound.length,
+        ...(productGroups.length > 0 ? { productGroups } : {}),
+        ...(clusterStats ? { clusterStats } : {}),
         ...(discardedOutliers.length > 0 ? { discardedOutliers } : {}),
         ...(priceConsensus ? { priceConsensus } : {}),
         discoveryItems,
