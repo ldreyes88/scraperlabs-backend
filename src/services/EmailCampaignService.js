@@ -10,7 +10,7 @@ const { DEFAULT_BRANDS, getBrandProfile } = require('../templates/email/brands')
 const { renderEmailTemplate } = require('../templates/email/templates');
 const { nowColombiaISO } = require('../utils/time');
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_REGEX = /^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
 
 function stripHtmlToText(html = '') {
   return String(html || '')
@@ -299,9 +299,7 @@ class EmailCampaignService {
           const rawEmail = String(item.email || '').trim().toLowerCase();
           if (
             !rawEmail ||
-            rawEmail.startsWith('agg#') ||
-            rawEmail.startsWith('dim#') ||
-            rawEmail.startsWith('dedup#') ||
+            rawEmail.includes('#') ||
             !EMAIL_REGEX.test(rawEmail)
           ) {
             continue;
