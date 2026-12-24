@@ -25,6 +25,7 @@ const agentTasksHandler = require('./src/handlers/agentTasks');
 const analyticsHandler = require('./src/handlers/analytics');
 const aiUsageHandler = require('./src/handlers/aiUsage');
 const emailsHandler = require('./src/handlers/emails');
+const matchHandler = require('./src/handlers/match');
 
 const app = express();
 
@@ -118,6 +119,11 @@ app.post('/api/scrape', verifyAuth, scraperHandler.scrapeUrl);
 app.post('/api/scrape/social', verifyAuth, scraperHandler.scrapeSocial);
 app.post('/api/scrape/demo', verifyAuth, scraperHandler.scrapeDemo);
 app.post('/api/scrape/batch', verifyAuth, scraperHandler.scrapeBatch);
+
+// 🎯 Motor central de Homología y Clustering (fuente única de verdad para Hunter, IA y Search Live)
+app.post('/api/match/evaluate', verifyAuth, matchHandler.evaluate);
+app.post('/api/match/cluster', verifyAuth, matchHandler.cluster);
+app.post('/api/match/outliers', verifyAuth, matchHandler.outliers);
 app.post('/api/scrape/batch/create', verifyAuth, scraperHandler.createBatch);
 app.post('/api/scrape/test', verifyAuth, scraperHandler.testScrape);
 

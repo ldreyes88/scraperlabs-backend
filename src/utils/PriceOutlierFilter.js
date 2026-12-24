@@ -11,6 +11,7 @@
 const DEFAULT_MIN_RATIO = 0.40; // Descarta precios >60% por debajo de la mediana/referencia
 const DEFAULT_MAX_RATIO = 2.50; // Descarta precios >150% por encima de la mediana/referencia
 const DEFAULT_MIN_SAMPLES = 3;  // Mínimo de comparaciones con precio válido para calcular mediana robusta
+const DEFAULT_PAIR_MIN_RATIO = 0.35; // Protección para pares de 2 tiendas sin referencia (descarta brechas >65%)
 
 function toPositiveNumber(val) {
   const n = Number(val);
@@ -89,6 +90,37 @@ function evaluatePriceAgainstAnchor(price, anchorPrice, options = {}) {
 }
 
 /**
+ * Evalúa si dos precios de un par de tiendas son compatibles entre sí (sin precio de referencia).
+ * Protege comparaciones de 2 tiendas (ej. Plan Free) contra accesorios o cuotas mezcladas.
+ */
+function isPriceCompatiblePair(priceA, priceB, options = {}) {
+  const a = toPositiveNumber(priceA);
+  const b = toPositiveNumber(priceB);
+  const pairMinRatio = Number.isFinite(Number(options.pairMinRatio)) && Number(options.pairMinRatio) > 0
+    ? Number(options.pairMinRatio)
+    : DEFAULT_PAIR_MIN_RATIO;
+
+  if (a <= 0 || b <= 0) {
+    return { compatible: true, ratio: null, reason: null };
+  }
+
+  const low = Math.min(a, b);
+  const high = Math.max(a, b);
+  const ratio = low / high;
+
+  if (ratio < pairMinRatio) {
+    const dropPct = Math.round((1 - ratio) * 100);
+    return {
+      compatible: false,
+      ratio: Number(ratio.toFixed(4)),
+      reason: `Brecha extrema de precio entre pares (-${dropPct}%: $${Math.round(low).toLocaleString('es-CO')} vs $${Math.round(high).toLocaleString('es-CO')}; mínimo ${Math.round(pairMinRatio * 100)}%)`
+    };
+  }
+
+  return { compatible: true, ratio: Number(ratio.toFixed(4)), reason: null };
+}
+
+/**
  * Filtra outliers de precio en una colección de ofertas comparables de un mismo producto.
  *
  * @param {Array<object>} items - Ofertas encontradas (cada una con currentPrice o price)
@@ -140,6 +172,10 @@ function filterPriceOutliers(items = [], options = {}) {
 
   const pricedValues = list.map(extractPrice).filter((p) => p > 0);
   const median = computeMedian(pricedValues);
+  const pairMinRatio = Number.isFinite(Number(options.pairMinRatio)) && Number(options.pairMinRatio) > 0
+    ? Number(options.pairMinRatio)
+    : DEFAULT_PAIR_MIN_RATIO;
+  const dropExtremeLowInPair = options.dropExtremeLowInPair !== false;
 
   let anchorPrice = 0;
   let anchorType = null;
@@ -150,6 +186,14 @@ function filterPriceOutliers(items = [], options = {}) {
   } else if (referencePrice > 0) {
     anchorPrice = referencePrice;
     anchorType = 'reference_price';
+  } else if (pricedValues.length === 2 && dropExtremeLowInPair) {
+    const pairCheck = isPriceCompatiblePair(pricedValues[0], pricedValues[1], { pairMinRatio });
+    if (!pairCheck.compatible) {
+      // En un par con brecha extrema (>65% de diferencia, ej. $39.900 vs $1.469.010),
+      // el precio más alto actúa como ancla para descartar el falso positivo (accesorio o cuota).
+      anchorPrice = Math.max(pricedValues[0], pricedValues[1]);
+      anchorType = 'pair_gap_guard';
+    }
   }
 
   if (anchorPrice <= 0) {
@@ -214,7 +258,9 @@ module.exports = {
   DEFAULT_MIN_RATIO,
   DEFAULT_MAX_RATIO,
   DEFAULT_MIN_SAMPLES,
+  DEFAULT_PAIR_MIN_RATIO,
   computeMedian,
   evaluatePriceAgainstAnchor,
+  isPriceCompatiblePair,
   filterPriceOutliers
 };

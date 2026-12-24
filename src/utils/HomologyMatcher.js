@@ -7,9 +7,58 @@
 const ACCESSORY_KEYWORDS = [
   'funda', 'forro', 'protector', 'repuesto', 'accesorio', 'accesorios', 'soporte',
   'cable', 'cargador', 'adaptador', 'filtro', 'manual', 'tapa', 'bandeja', 'repisa',
-  'control remoto', 'bateria', 'estuche', 'vidrio templado', 'mica', 'correa', 'manilla',
-  'motor', 'tubo', 'manguera', 'resistencia', 'termostato', 'valvula', 'empaque'
+  'control remoto', 'bateria', 'estuche', 'vidrio templado', 'vidrio', 'lamina', 'pelicula',
+  'mica', 'correa', 'manilla', 'motor', 'tubo', 'manguera', 'resistencia', 'termostato',
+  'valvula', 'empaque', 'case', 'cover', 'sleeve', 'bolso', 'morral', 'maletin', 'mochila',
+  'tripode', 'hub', 'dock', 'antena', 'mousepad', 'base refrigerante', 'airtag',
+  'mouse', 'raton', 'teclado', 'keyboard', 'lapiz', 'pencil', 'stylus', 'diadema'
 ];
+
+// Palabras de periféricos que pueden aparecer legítimamente como bundle ("Tablet con Teclado y Lápiz")
+const BUNDLE_TOLERABLE_PERIPHERALS = new Set([
+  'mouse', 'raton', 'teclado', 'keyboard', 'lapiz', 'pencil', 'stylus', 'funda', 'estuche', 'cargador', 'correa'
+]);
+
+/**
+ * Verifica si una palabra de periférico aparece solo como bundle/incluido del equipo principal
+ * (ej. "Tablet Lenovo con Teclado y Lapiz", "Portátil HP + Mouse", "iPad incluye Pencil").
+ */
+function isPeripheralMentionedAsBundle(candNorm, keyword) {
+  if (!BUNDLE_TOLERABLE_PERIPHERALS.has(keyword)) return false;
+  const bundleRegex = new RegExp(`\\b(?:con|incluye|incluido|incluida|mas|y)\\s+(?:su\\s+|el\\s+|la\\s+|un\\s+|una\\s+)?${keyword}\\b`, 'i');
+  if (!bundleRegex.test(candNorm)) return false;
+  // Asegurar que la palabra no encabece el título (si empieza por "Mouse..." o "Teclado...", ES el periférico)
+  const startsWithKeyword = new RegExp(`^(?:kit\\s+|combo\\s+)?${keyword}\\b`, 'i').test(candNorm);
+  return !startsWithKeyword;
+}
+
+/**
+ * Detecta patrones de accesorio relacional ("Mouse para iPad A16", "Case for iPhone 15", "Compatible con Galaxy S24"):
+ * Si los términos principales del producto buscado aparecen SOLO después de "para/for/compatible con"
+ * y la búsqueda base no incluye esos conectores, el candidato es un accesorio PARA el producto, no el producto.
+ */
+function isRelationalAccessory(baseNorm = '', candNorm = '') {
+  if (!baseNorm || !candNorm) return false;
+  if (/\b(?:para|for|compatible)\b/i.test(baseNorm)) return false;
+
+  const relMatch = candNorm.match(/\b(para|for|compatible\s+con)\b/i);
+  if (!relMatch || relMatch.index === undefined) return false;
+
+  const beforeRel = candNorm.slice(0, relMatch.index).trim();
+  const afterRel = candNorm.slice(relMatch.index + relMatch[0].length).trim();
+  if (!beforeRel || !afterRel) return false;
+
+  const stopWords = new Set(['de', 'la', 'el', 'en', 'para', 'con', 'y', 'los', 'las', 'un', 'una']);
+  const baseTokens = baseNorm.split(' ').filter(t => t.length >= 2 && !stopWords.has(t));
+  if (baseTokens.length === 0) return false;
+
+  const beforeHits = baseTokens.filter(t => new RegExp(`\\b${t}\\b`, 'i').test(beforeRel)).length;
+  const afterHits = baseTokens.filter(t => new RegExp(`\\b${t}\\b`, 'i').test(afterRel)).length;
+
+  // Si antes de "para/for/compatible con" no aparece el producto buscado (0 hits)
+  // y después sí aparecen los términos del producto buscado, es un accesorio relacional.
+  return beforeHits === 0 && afterHits >= 1;
+}
 
 // Familias canónicas de colores (español + equivalentes comerciales/inglés)
 const COLOR_FAMILIES = [
@@ -385,13 +434,26 @@ function calculateHomologyScore(base = {}, candidate = {}, options = {}) {
 
   const reasons = [];
 
-  // 1. REGLA DE EXCLUSIÓN INMEDIATA: Accesorios o Repuestos
+  // 1. REGLA DE EXCLUSIÓN INMEDIATA: Accesorios relacionales ("Mouse para iPad A16", "Compatible con...")
+  if (isRelationalAccessory(baseNorm, candNorm)) {
+    return {
+      score: 0,
+      isMatch: false,
+      reasons: ['Descartado: accesorio/complemento relacional ("para / compatible con") del producto buscado']
+    };
+  }
+
+  // 1.01 REGLA DE EXCLUSIÓN INMEDIATA: Accesorios o Repuestos
   // Si el candidato tiene palabra de accesorio y el base NO la tiene en su nombre
   for (const acc of ACCESSORY_KEYWORDS) {
     const accRegex = new RegExp(`\\b${acc}\\b`, 'i');
     if (accRegex.test(candNorm) && !accRegex.test(baseNorm)) {
       // Excepción: "bateria" mencionada como especificación técnica del equipo (ej. "Batería 5000mAh")
       if (acc === 'bateria' && (/\bbateria\s+\d+/i.test(candNorm) || /\b\d+\s*mah\b/i.test(candNorm))) {
+        continue;
+      }
+      // Excepción: periférico incluido como bundle del dispositivo principal (ej. "Tablet con Teclado y Lápiz")
+      if (isPeripheralMentionedAsBundle(candNorm, acc)) {
         continue;
       }
       return {
@@ -423,6 +485,9 @@ function calculateHomologyScore(base = {}, candidate = {}, options = {}) {
     { family: 'celulares', types: ['celular', 'celulares', 'smartphone', 'smartphones', 'telefono', 'teléfono', 'telefonos', 'teléfonos'] },
     { family: 'smartwatches', types: ['smartwatch', 'smartwatches', 'reloj inteligente'] },
     { family: 'audifonos', types: ['audifonos', 'audífonos', 'airpods', 'auriculares'] },
+    { family: 'perifericos', types: ['mouse', 'raton', 'teclado', 'keyboard', 'webcam', 'mousepad', 'apple pencil', 'stylus'] },
+    { family: 'televisores', types: ['televisor', 'televisores', 'smart tv'] },
+    { family: 'consolas', types: ['consola', 'playstation', 'ps5', 'ps4', 'xbox', 'nintendo switch'] },
     { family: 'linea_blanca', types: ['nevera', 'neveras', 'refrigerador', 'refrigeradores', 'lavadora', 'lavadoras', 'secadora', 'secadoras'] }
   ];
 
@@ -438,6 +503,9 @@ function calculateHomologyScore(base = {}, candidate = {}, options = {}) {
           for (const forbiddenType of otherGroup.types) {
             const forbiddenRegex = new RegExp(`\\b${forbiddenType}\\b`, 'i');
             if (forbiddenRegex.test(candNorm) && !forbiddenRegex.test(baseNorm)) {
+              if (otherGroup.family === 'perifericos' && isPeripheralMentionedAsBundle(candNorm, forbiddenType)) {
+                continue;
+              }
               return {
                 score: 0,
                 isMatch: false,
@@ -728,5 +796,9 @@ function calculateHomologyScore(base = {}, candidate = {}, options = {}) {
 module.exports = {
   calculateHomologyScore,
   extractAttributes,
+  extractColors,
+  extractProcessor,
+  isRelationalAccessory,
+  isPeripheralMentionedAsBundle,
   cleanString
 };
