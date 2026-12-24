@@ -50,7 +50,17 @@ exports.getOperationsConfig = async (req, res, next) => {
           paymentMethods: ['contra_entrega', 'nequi'],
           nequiNumber: '',
           deliveryFee: 0,
-          pickupAddress: ''
+          freeDeliveryMin: 0,
+          deliveryEta: '',
+          pickupAddress: '',
+          restaurantMode: false,
+          dispatchWhatsappNumber: '',
+          businessHours: {
+            enabled: false,
+            openTime: '12:00',
+            closeTime: '22:30',
+            closedDays: []
+          }
         },
         followUpConfig: bot.followUpConfig || {
           abandonedEnabled: false,

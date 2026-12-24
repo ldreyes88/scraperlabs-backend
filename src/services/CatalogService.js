@@ -61,10 +61,11 @@ class CatalogService {
     }
 
     const localProducts = await this.searchProducts(bot.botId, query, limit);
+    const isRestaurantMode = Boolean(bot?.commerceConfig?.restaurantMode);
     return localProducts.map((p) => ({
       ...p,
       priceFormatted: formatCOP(p.price),
-      available: (Number(p.stock) || 0) > 0,
+      available: isRestaurantMode ? p.active !== false : (Number(p.stock) || 0) > 0,
       externalSource: false
     }));
   }
@@ -130,12 +131,14 @@ class CatalogService {
 
     const source = this.getCatalogSource(bot);
     const isExternal = source.originDataType === 'external_db';
+    const isRestaurantMode = Boolean(bot?.commerceConfig?.restaurantMode);
     const decremented = [];
     const resolvedItems = [];
 
     try {
       for (const reqItem of items) {
         const qty = Math.max(1, Number(reqItem.quantity) || 1);
+        const itemNotes = reqItem.notes ? String(reqItem.notes).trim() : '';
         let product = null;
 
         if (isExternal) {
@@ -154,7 +157,8 @@ class CatalogService {
             name: product.name,
             quantity: qty,
             unitPrice: Number(product.price) || 0,
-            lineTotal: (Number(product.price) || 0) * qty
+            lineTotal: (Number(product.price) || 0) * qty,
+            ...(itemNotes ? { notes: itemNotes } : {})
           });
           continue;
         }
@@ -171,27 +175,31 @@ class CatalogService {
           throw new Error(`Producto no encontrado o inactivo: ${reqItem.sku || reqItem.name}`);
         }
 
-        // Descuento atómico en DynamoDB: falla si stock < qty
-        try {
-          await BotRecordRepository.decrementProductStock(bot.botId, product.sku, qty);
-        } catch (stockErr) {
-          if (stockErr.name === 'ConditionalCheckFailedException') {
-            const err = new Error(
-              `Stock insuficiente para "${product.name}" (SKU ${product.sku}). Disponibles: ${product.stock}.`
-            );
-            err.code = 'INSUFFICIENT_STOCK';
-            throw err;
+        // En modo restaurante (comidas), solo se valida que el producto esté activo sin descontar stock finito
+        if (!isRestaurantMode) {
+          // Descuento atómico en DynamoDB: falla si stock < qty
+          try {
+            await BotRecordRepository.decrementProductStock(bot.botId, product.sku, qty);
+          } catch (stockErr) {
+            if (stockErr.name === 'ConditionalCheckFailedException') {
+              const err = new Error(
+                `Stock insuficiente para "${product.name}" (SKU ${product.sku}). Disponibles: ${product.stock}.`
+              );
+              err.code = 'INSUFFICIENT_STOCK';
+              throw err;
+            }
+            throw stockErr;
           }
-          throw stockErr;
+          decremented.push({ sku: product.sku, quantity: qty });
         }
 
-        decremented.push({ sku: product.sku, quantity: qty });
         resolvedItems.push({
           sku: product.sku,
           name: product.name,
           quantity: qty,
           unitPrice: Number(product.price) || 0,
-          lineTotal: (Number(product.price) || 0) * qty
+          lineTotal: (Number(product.price) || 0) * qty,
+          ...(itemNotes ? { notes: itemNotes } : {})
         });
       }
     } catch (err) {
@@ -203,8 +211,14 @@ class CatalogService {
     }
 
     const subtotal = resolvedItems.reduce((sum, i) => sum + i.lineTotal, 0);
+    const freeDeliveryMin = Number(bot?.commerceConfig?.freeDeliveryMin) || 0;
+    const baseDeliveryFee = Number(bot?.commerceConfig?.deliveryFee) || 0;
     const deliveryFee =
-      deliveryMode === 'domicilio' ? Number(bot?.commerceConfig?.deliveryFee) || 0 : 0;
+      deliveryMode === 'domicilio'
+        ? freeDeliveryMin > 0 && subtotal >= freeDeliveryMin
+          ? 0
+          : baseDeliveryFee
+        : 0;
     const total = subtotal + deliveryFee;
 
     const order = await BotRecordRepository.createOrder(bot.botId, {
@@ -222,8 +236,50 @@ class CatalogService {
       sessionId
     });
 
-    // Notificar al dueño del negocio por WhatsApp si tiene alertas activas
-    if (bot?.channels?.whatsapp?.notifyLeads || bot?.channels?.whatsapp?.leadNotificationNumber) {
+    // Notificación directa tipo comanda/ticket a cocina o despacho por WhatsApp
+    const dispatchNumber = String(bot?.commerceConfig?.dispatchWhatsappNumber || '').replace(/\D/g, '');
+    if (dispatchNumber) {
+      try {
+        const WhatsAppService = require('./WhatsAppService');
+        const ticketItems = resolvedItems
+          .map(
+            (i) =>
+              `• ${i.quantity}x *${i.name}* (${formatCOP(i.lineTotal)})${
+                i.notes ? `\n   _${i.notes}_` : ''
+              }`
+          )
+          .join('\n');
+        const deliveryLabel =
+          deliveryMode === 'retiro'
+            ? '🏪 Retiro en local'
+            : `🛵 Domicilio${address ? `: ${address}` : ''}`;
+        const ticketText = [
+          `🔔 *NUEVO PEDIDO #${order.orderId}* — ${bot.name}`,
+          ``,
+          `*Cliente:* ${customerName || 'Cliente WhatsApp'}${customerPhone ? ` (+${String(customerPhone).replace(/\D/g, '')})` : ''}`,
+          `*Entrega:* ${deliveryLabel}`,
+          `*Pago:* ${paymentMethod}`,
+          ``,
+          `*Productos:*`,
+          ticketItems,
+          notes ? `\n*Notas:* ${notes}` : null,
+          ``,
+          `*Subtotal:* ${formatCOP(subtotal)}`,
+          `*Domicilio:* ${deliveryFee === 0 ? 'GRATIS' : formatCOP(deliveryFee)}`,
+          `*TOTAL:* *${formatCOP(total)}*`
+        ]
+          .filter((line) => line !== null)
+          .join('\n');
+
+        await WhatsAppService.sendTextMessage({
+          to: dispatchNumber,
+          text: ticketText,
+          bot
+        });
+      } catch (dispatchErr) {
+        console.warn('[CatalogService] Advertencia enviando comanda a cocina/despacho:', dispatchErr.message);
+      }
+    } else if (bot?.channels?.whatsapp?.notifyLeads || bot?.channels?.whatsapp?.leadNotificationNumber) {
       try {
         const WhatsAppService = require('./WhatsAppService');
         const itemsSummary = resolvedItems

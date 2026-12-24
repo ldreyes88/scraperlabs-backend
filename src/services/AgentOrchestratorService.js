@@ -754,11 +754,12 @@ class AgentOrchestratorService {
       : '';
 
     const pendingBooking = session?.metadata?.pendingBooking || null;
-    const isShortAffirmative = /^(si|sí|dale|listo|ok|okay|confirmo|confirmar|de una|perfecto|claro|agenda|agendalo|agéndalo|correcto)[!.,\s]*$/i.test(cleanMsg);
+    const pendingOrder = session?.metadata?.pendingOrder || null;
+    const isShortAffirmative = /^(si|sí|dale|listo|ok|okay|confirmo|confirmar|de una|perfecto|claro|agenda|agendalo|agéndalo|confirmar pedido|correcto)[!.,\s]*$/i.test(cleanMsg);
     const isSimpleGreeting = /^((hola|holi|holaa+|buenas|buen dia|buen día|buenos dias|buenos días|buenas tardes|buenas noches|hey|hi|hello|que tal|qué tal|saludos|como estas|cómo estás|como estan|cómo están)[\s,!?.¡¿]*){1,3}$/i.test(cleanMsg);
 
-    // Pre-router determinista (0 tokens IA): saludos simples sin borrador de cita activo
-    if (isSimpleGreeting && !pendingBooking) {
+    // Pre-router determinista (0 tokens IA): saludos simples sin borrador activo
+    if (isSimpleGreeting && !pendingBooking && !(pendingOrder?.items?.length > 0)) {
       return {
         intent: 'GREETING',
         confidence: 1.0,
@@ -791,12 +792,37 @@ class AgentOrchestratorService {
       };
     }
 
+    // Atajo determinista para pedidos: si ya existe carrito con modalidad de entrega (y dirección si es domicilio) y confirma
+    if (
+      hasModularCatalog &&
+      pendingOrder &&
+      Array.isArray(pendingOrder.items) &&
+      pendingOrder.items.length > 0 &&
+      pendingOrder.deliveryMode &&
+      (pendingOrder.deliveryMode === 'retiro' || Boolean(pendingOrder.address)) &&
+      isShortAffirmative
+    ) {
+      return {
+        intent: 'ORDER',
+        confidence: 1.0,
+        entities: {
+          cartAction: 'confirm',
+          deliveryMode: pendingOrder.deliveryMode,
+          paymentMethod: pendingOrder.paymentMethod || null,
+          address: pendingOrder.address || null,
+          customerName: pendingOrder.customerName || null,
+          confirmAction: true
+        }
+      };
+    }
+
     const prompt = isModularBot
       ? `Actúa como el clasificador de intenciones del bot "${bot.name}".
 Fecha actual en Colombia: ${todayColombia}.
 Módulos activos del negocio: ${capabilities.join(', ')}.
 ${hasModularAppointments ? `Servicios configurados: ${modularServicesList || 'No configurados'}\nEspecialistas/Barberos: ${modularStaffList || 'No configurados'}` : ''}
 ${pendingBooking ? `Borrador de cita en curso en esta sesión: ${JSON.stringify(pendingBooking)}` : ''}
+${pendingOrder && pendingOrder.items?.length > 0 ? `Carrito/pedido en curso en esta sesión: ${JSON.stringify(pendingOrder)}` : ''}
 
 Historial reciente:
 ${compressHistory(history, { maxMessages: 4, maxCharsPerMsg: 180 })}
@@ -805,8 +831,8 @@ ${compressHistory(history, { maxMessages: 4, maxCharsPerMsg: 180 })}
 
 Categorías:
 ${hasModularAppointments ? '1. "BOOKING": Si el cliente pregunta por horarios disponibles, barberos/especialistas, servicios/precios de citas, quiere agendar/reservar, CANCELAR o REPROGRAMAR/CAMBIAR una cita, elige fecha/hora/barbero o confirma una reserva.' : ''}
-${hasModularCatalog ? '2. "CATALOG": Si el cliente pregunta por productos, catálogo, precios, disponibilidad o stock.' : ''}
-${hasModularCatalog ? '3. "ORDER": Si el cliente quiere comprar/pedir un producto específico, indica cantidad, dirección de entrega, retiro en tienda o confirma su pedido.' : ''}
+${hasModularCatalog ? '2. "CATALOG": Si el cliente pregunta por productos, menú, catálogo, precios, disponibilidad o stock.' : ''}
+${hasModularCatalog ? '3. "ORDER": Si el cliente quiere comprar/pedir uno o varios productos, agrega o quita ítems del carrito, indica cantidad, notas ("sin cebolla", "mitad y mitad"), dirección de entrega, retiro en tienda, medio de pago o confirma/vacía su pedido.' : ''}
 4. "WHATSAPP": ÚNICAMENTE si pide hablar explícitamente con un humano/asesor real o expresa clara frustración.
 5. "INFO": Preguntas generales del negocio (ubicación, horarios de atención, medios de pago, políticas).
 6. "GREETING": Saludo simple sin consulta ("hola", "buenas").
@@ -816,7 +842,11 @@ Reglas de extracción:
 - Si menciona "hoy" usa ${todayColombia}; si menciona "mañana" o un día de la semana, calcula la fecha exacta YYYY-MM-DD tomando como referencia ${todayColombia}.
 - Convierte horas a formato 24h HH:MM (ej: "3pm" -> "15:00", "9:30 am" -> "09:30").
 - En "bookingAction" usa "cancel" si pide cancelar su cita, "reschedule" si pide cambiar/mover/reprogramar una cita ya existente, o "book" para agendar/consultar disponibilidad.
-- Marca "confirmAction": true si el cliente confirma que desea agendar, cancelar, reprogramar o comprar (ej: "sí", "confirmo", "dale", "agéndalo", "cancélala").
+- Si el cliente pide uno o varios productos, llena "items" como array de objetos [{"productName": "...", "sku": null, "quantity": 1, "notes": null}].
+- En "cartAction" usa "clear" si pide vaciar/cancelar el carrito, "confirm" si confirma el pedido, "add" si agrega productos, o null.
+- En "deliveryMode" usa "domicilio" o "retiro".
+- En "paymentMethod" usa "contra_entrega", "nequi", "daviplata", "transferencia" o "tarjeta".
+- Marca "confirmAction": true si el cliente confirma que desea agendar, cancelar, reprogramar o confirmar su pedido (ej: "sí", "confirmo", "dale", "agéndalo", "confirmar pedido").
 
 Devuelve exclusivamente este JSON:
 {
@@ -834,6 +864,9 @@ Devuelve exclusivamente este JSON:
     "sku": null,
     "productName": null,
     "quantity": null,
+    "items": [],
+    "cartAction": null,
+    "orderNotes": null,
     "deliveryMode": null,
     "paymentMethod": null,
     "address": null,
@@ -1459,41 +1492,216 @@ Instrucciones obligatorias:
   }
 
   /**
-   * Módulo Modular de Catálogo, Stock y Pedidos (Tiendas & E-commerce)
-   * 100% determinista: lee precios y stock reales en ScraperLab-BotRecords y descuenta stock atómicamente.
+   * Evalúa si el comercio/restaurante está abierto en la hora actual de Colombia
+   * según `commerceConfig.businessHours` ({ enabled, openTime: '12:00', closeTime: '22:30', closedDays: ['mon'] }).
+   */
+  static checkCommerceBusinessHours(commerceCfg = {}) {
+    const bh = commerceCfg?.businessHours;
+    if (!bh || !bh.enabled) {
+      return { isOpen: true, scheduleLabel: '' };
+    }
+    const nowIso = nowColombiaISO(); // YYYY-MM-DDTHH:mm:ss-05:00
+    const timePart = nowIso.slice(11, 16); // HH:mm
+    const dateObj = new Date(nowIso);
+    const dayKeys = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+    const todayKey = dayKeys[dateObj.getDay()];
+    const closedDays = Array.isArray(bh.closedDays) ? bh.closedDays : [];
+    const openTime = bh.openTime || '09:00';
+    const closeTime = bh.closeTime || '22:00';
+    const scheduleLabel = `${openTime} – ${closeTime}`;
+
+    if (closedDays.includes(todayKey)) {
+      return { isOpen: false, scheduleLabel, reason: 'Hoy el establecimiento se encuentra cerrado.' };
+    }
+
+    const isOpen =
+      closeTime >= openTime
+        ? timePart >= openTime && timePart <= closeTime
+        : timePart >= openTime || timePart <= closeTime; // soporte horario que cruza medianoche
+
+    return {
+      isOpen,
+      scheduleLabel,
+      reason: isOpen ? '' : `Nuestro horario de pedidos es de ${openTime} a ${closeTime} (hora Colombia).`
+    };
+  }
+
+  /**
+   * Módulo Modular de Catálogo, Stock y Pedidos (Tiendas, E-commerce y Restaurantes)
+   * 100% determinista: lee precios reales, soporta carrito multi-producto en sesión,
+   * modo restaurante (sin descuento estricto de stock), horario de cocina y alerta a despacho.
    */
   static async handleModularCatalog({ message, history = [], bot, intent, entities = {}, session, userContact, channel, sessionId }) {
-    const customerName = entities.customerName || session?.leadData?.name || userContact?.name || '';
-    const customerPhone = entities.customerPhone || session?.leadData?.phone || userContact?.phone || '';
     const commerceCfg = bot.commerceConfig || {};
+    const isRestaurantMode = Boolean(commerceCfg.restaurantMode);
+    const hoursStatus = this.checkCommerceBusinessHours(commerceCfg);
 
-    // 1. Si es confirmación de pedido con producto y cantidad -> crear pedido con descuento atómico de stock
-    if (intent === 'ORDER' && entities.confirmAction && (entities.sku || entities.productName)) {
+    const existingOrder = session?.metadata?.pendingOrder || {
+      items: [],
+      deliveryMode: null,
+      address: '',
+      paymentMethod: '',
+      customerName: '',
+      notes: ''
+    };
+
+    const customerName =
+      entities.customerName ||
+      existingOrder.customerName ||
+      session?.leadData?.name ||
+      userContact?.name ||
+      '';
+    const customerPhone =
+      entities.customerPhone ||
+      session?.leadData?.phone ||
+      userContact?.phone ||
+      '';
+
+    // 0. Vaciar carrito si el cliente lo solicita explícitamente
+    const cleanLower = String(message || '').toLowerCase();
+    if (
+      entities.cartAction === 'clear' ||
+      cleanLower.includes('vaciar carrito') ||
+      cleanLower.includes('borrar carrito')
+    ) {
+      if (sessionId) {
+        ChatSessionRepository.updateMetadata(sessionId, { pendingOrder: null }).catch(() => {});
+      }
+      return {
+        reply: `🗑️ Tu carrito en *${bot.name}* quedó vacío. Cuando quieras armar un nuevo pedido, dime qué deseas ver del ${isRestaurantMode ? 'menú' : 'catálogo'}.`,
+        action: 'CART_CLEARED',
+        actionData: {}
+      };
+    }
+
+    // 1. Actualizar borrador del carrito multi-producto con cualquier ítem o dato nuevo detectado
+    const draftOrder = {
+      items: Array.isArray(existingOrder.items) ? [...existingOrder.items] : [],
+      deliveryMode: entities.deliveryMode || existingOrder.deliveryMode || null,
+      address: entities.address || existingOrder.address || '',
+      paymentMethod: entities.paymentMethod || existingOrder.paymentMethod || '',
+      customerName: customerName || existingOrder.customerName || '',
+      notes: entities.orderNotes
+        ? [existingOrder.notes, entities.orderNotes].filter(Boolean).join(' | ')
+        : existingOrder.notes || ''
+    };
+
+    const incomingItems = [];
+    if (Array.isArray(entities.items) && entities.items.length > 0) {
+      for (const it of entities.items) {
+        if (it && (it.sku || it.productName)) {
+          incomingItems.push({
+            sku: it.sku || null,
+            name: it.productName || it.sku,
+            quantity: Math.max(1, Number(it.quantity) || 1),
+            notes: it.notes || ''
+          });
+        }
+      }
+    } else if (intent === 'ORDER' && (entities.sku || entities.productName)) {
+      incomingItems.push({
+        sku: entities.sku || null,
+        name: entities.productName || entities.sku,
+        quantity: Math.max(1, Number(entities.quantity) || 1),
+        notes: entities.orderNotes || ''
+      });
+    }
+
+    let cartUpdated = false;
+    if (incomingItems.length > 0 && entities.cartAction !== 'confirm') {
+      for (const reqItem of incomingItems) {
+        try {
+          const matches = await CatalogService.searchProductsForBot(
+            bot,
+            reqItem.sku || reqItem.name || '',
+            { limit: 1 }
+          );
+          const matched = matches[0];
+          if (matched && (isRestaurantMode || matched.available || (Number(matched.stock) || 0) > 0)) {
+            const idx = draftOrder.items.findIndex((i) => i.sku === matched.sku && (i.notes || '') === (reqItem.notes || ''));
+            if (idx >= 0) {
+              draftOrder.items[idx].quantity += reqItem.quantity;
+            } else {
+              draftOrder.items.push({
+                sku: matched.sku,
+                name: matched.name,
+                unitPrice: Number(matched.price) || 0,
+                quantity: reqItem.quantity,
+                ...(reqItem.notes ? { notes: reqItem.notes } : {})
+              });
+            }
+            cartUpdated = true;
+          }
+        } catch (resolveErr) {
+          console.warn('[ModularCatalog] No se pudo resolver ítem para carrito:', resolveErr.message);
+        }
+      }
+    }
+
+    if (
+      sessionId &&
+      (cartUpdated ||
+        entities.deliveryMode ||
+        entities.address ||
+        entities.paymentMethod ||
+        entities.orderNotes ||
+        entities.customerName)
+    ) {
+      ChatSessionRepository.updateMetadata(sessionId, { pendingOrder: draftOrder }).catch(() => {});
+    }
+
+    // 2. Si es confirmación de pedido con al menos 1 ítem en carrito -> validar horario y dirección y crear orden
+    if (intent === 'ORDER' && entities.confirmAction && draftOrder.items.length > 0) {
+      if (!hoursStatus.isOpen) {
+        return {
+          reply: `⏰ En este momento *${bot.name}* está cerrado para recibir pedidos.\n\n${hoursStatus.reason}\n\nGuardamos tu carrito para que puedas confirmarlo apenas abramos.`,
+          action: 'OUTSIDE_BUSINESS_HOURS',
+          actionData: { scheduleLabel: hoursStatus.scheduleLabel }
+        };
+      }
+
+      const finalDeliveryMode = draftOrder.deliveryMode || 'domicilio';
+      if (finalDeliveryMode === 'domicilio' && !draftOrder.address) {
+        return {
+          reply: `¡Casi listo! Para confirmar tu pedido a *domicilio* en *${bot.name}*, indícame por favor tu *dirección completa y barrio* 📍.`,
+          action: 'NEED_ADDRESS',
+          actionData: { pendingOrder: draftOrder }
+        };
+      }
+
       try {
         const order = await CatalogService.createOrderWithStockDeduction(bot, {
-          items: [
-            {
-              sku: entities.sku || undefined,
-              name: entities.productName || entities.query || message,
-              quantity: Math.max(1, Number(entities.quantity) || 1)
-            }
-          ],
-          customerName: customerName || 'Cliente WhatsApp',
+          items: draftOrder.items,
+          customerName: draftOrder.customerName || 'Cliente WhatsApp',
           customerPhone,
-          deliveryMode: entities.deliveryMode || 'domicilio',
-          address: entities.address || '',
-          paymentMethod: entities.paymentMethod || 'contra_entrega',
-          notes: message,
+          deliveryMode: finalDeliveryMode,
+          address: draftOrder.address || '',
+          paymentMethod: draftOrder.paymentMethod || 'contra_entrega',
+          notes: draftOrder.notes || message,
           channel,
           sessionId
         });
 
+        if (sessionId) {
+          ChatSessionRepository.updateMetadata(sessionId, { pendingOrder: null }).catch(() => {});
+        }
+
         const itemsLines = order.items
-          .map(i => `• ${i.quantity}x *${i.name}* — $${i.lineTotal.toLocaleString('es-CO')}`)
+          .map(
+            (i) =>
+              `• ${i.quantity}x *${i.name}* — $${i.lineTotal.toLocaleString('es-CO')}${
+                i.notes ? ` _(${i.notes})_` : ''
+              }`
+          )
           .join('\n');
+        const deliveryLine =
+          order.deliveryFee > 0
+            ? `$${order.deliveryFee.toLocaleString('es-CO')}`
+            : 'GRATIS';
+        const etaLine = commerceCfg.deliveryEta ? `\n• *Tiempo estimado:* ${commerceCfg.deliveryEta}` : '';
 
         return {
-          reply: `✅ *¡Pedido registrado en ${bot.name}!*\n\n• *Pedido:* ${order.orderId}\n${itemsLines}\n• *Total:* $${order.total.toLocaleString('es-CO')}\n• *Entrega:* ${order.deliveryMode}${order.address ? ` (${order.address})` : ''}\n• *Pago:* ${order.paymentMethod}\n\nNuestro equipo ya recibió tu pedido y se pondrá en contacto contigo para coordinar la entrega.`,
+          reply: `✅ *¡Pedido registrado en ${bot.name}!*\n\n• *Pedido:* #${order.orderId}\n${itemsLines}\n• *Subtotal:* $${order.subtotal.toLocaleString('es-CO')}\n• *Domicilio:* ${deliveryLine}\n• *Total:* *$${order.total.toLocaleString('es-CO')}*\n• *Entrega:* ${order.deliveryMode}${order.address ? ` (${order.address})` : ''}\n• *Pago:* ${order.paymentMethod}${etaLine}\n\n${isRestaurantMode ? 'Tu pedido ya pasó a cocina/despacho 🍕🔥. ¡Gracias por tu compra!' : 'Nuestro equipo ya recibió tu pedido y coordinará tu entrega.'}`,
           action: 'ORDER_CREATED',
           actionData: { order }
         };
@@ -1509,7 +1717,7 @@ Instrucciones obligatorias:
       }
     }
 
-    // 2. Búsqueda determinista unificada vía adaptador (BotRecords o BD externa como Caribe Partes)
+    // 3. Búsqueda determinista unificada vía adaptador (BotRecords o BD externa como Caribe Partes)
     const searchTerm = entities.query || entities.productName || entities.sku || message;
     const source = CatalogService.getCatalogSource(bot);
     let products = [];
@@ -1517,33 +1725,60 @@ Instrucciones obligatorias:
       products = await CatalogService.searchProductsForBot(bot, searchTerm, {
         vehicle: entities.vehicle || '',
         partType: entities.partType || '',
-        limit: 5
+        limit: isRestaurantMode ? 8 : 5
       });
       if (products.length === 0 && source.originDataType !== 'external_db') {
-        products = await CatalogService.searchProductsForBot(bot, '', { limit: 6 });
+        products = await CatalogService.searchProductsForBot(bot, '', { limit: isRestaurantMode ? 10 : 6 });
       }
     } catch (prodErr) {
       console.warn('[ModularCatalog] Error buscando productos:', prodErr.message);
     }
 
     const catalogText = products.length > 0
-      ? compressProductsTable(products, 6)
+      ? compressProductsTable(products, isRestaurantMode ? 10 : 6)
       : source.originDataType === 'external_db'
       ? 'No se encontraron coincidencias exactas en inventario externo para los términos actuales. NO inventes referencias ni precios: solicita amablemente confirmar el modelo exacto, año/cilindraje o código del producto para verificarlo.'
       : 'No hay productos registrados todavía en el catálogo de este bot.';
 
+    const cartSubtotal = draftOrder.items.reduce(
+      (sum, i) => sum + (Number(i.unitPrice) || 0) * (Number(i.quantity) || 1),
+      0
+    );
+    const freeMin = Number(commerceCfg.freeDeliveryMin) || 0;
+    const cartSummaryText =
+      draftOrder.items.length > 0
+        ? `Carrito actual del cliente:\n${draftOrder.items
+            .map(
+              (i) =>
+                `- ${i.quantity}x ${i.name} ($${((Number(i.unitPrice) || 0) * i.quantity).toLocaleString('es-CO')})${
+                  i.notes ? ` [Nota: ${i.notes}]` : ''
+                }`
+            )
+            .join('\n')}\nSubtotal carrito: $${cartSubtotal.toLocaleString('es-CO')} | Entrega: ${
+            draftOrder.deliveryMode || 'Por definir'
+          } | Dirección: ${draftOrder.address || 'Por definir'} | Pago: ${
+            draftOrder.paymentMethod || 'Por definir'
+          }`
+        : 'Carrito actual: vacío.';
+
     const paymentInfo = [
       commerceCfg.nequiNumber ? `Nequi oficial: ${commerceCfg.nequiNumber}` : null,
-      commerceCfg.pickupAddress ? `Retiro en almacén/tienda: ${commerceCfg.pickupAddress}` : null,
-      commerceCfg.deliveryFee > 0 ? `Costo domicilio: $${Number(commerceCfg.deliveryFee).toLocaleString('es-CO')}` : null
+      commerceCfg.pickupAddress ? `Retiro en local: ${commerceCfg.pickupAddress}` : null,
+      commerceCfg.deliveryFee > 0 ? `Costo domicilio: $${Number(commerceCfg.deliveryFee).toLocaleString('es-CO')}` : null,
+      freeMin > 0 ? `Domicilio GRATIS desde $${freeMin.toLocaleString('es-CO')}` : null,
+      commerceCfg.deliveryEta ? `Tiempo estimado: ${commerceCfg.deliveryEta}` : null,
+      !hoursStatus.isOpen ? `ESTADO ACTUAL: CERRADO (${hoursStatus.reason})` : hoursStatus.scheduleLabel ? `Horario: ${hoursStatus.scheduleLabel}` : null
     ].filter(Boolean).join(' | ');
 
-    const prompt = `Eres el asesor comercial oficial de "${bot.name}".
+    const prompt = `Eres el asesor de pedidos oficial de "${bot.name}"${isRestaurantMode ? ' (Restaurante / Comidas)' : ''}.
 Canal: ${channel}.
 ${paymentInfo ? `Condiciones comerciales: ${paymentInfo}` : ''}
 
-=== INVENTARIO REAL (DATOS 100% REALES - USA EXCLUSIVAMENTE ESTOS PRECIOS Y CANTIDADES) ===
+=== ${isRestaurantMode ? 'MENÚ DISPONIBLE' : 'INVENTARIO REAL'} (USA EXCLUSIVAMENTE ESTOS PRODUCTOS Y PRECIOS) ===
 ${catalogText}
+
+=== ESTADO DEL CARRITO EN ESTA SESIÓN ===
+${cartSummaryText}
 
 Entidades detectadas: ${compactJson(entities)}
 Cliente: ${customerName || 'Aún no indicado'} | Teléfono: ${customerPhone || 'Aún no indicado'}
@@ -1554,43 +1789,61 @@ ${compressHistory(history, { maxMessages: 5, maxCharsPerMsg: 220 })}
 Último mensaje del cliente: "${message}"
 
 Instrucciones obligatorias:
-1. Usa EXCLUSIVAMENTE los productos, precios y cantidades de stock mostrados arriba. NUNCA inventes productos, precios ni referencias.
-2. Si un producto tiene stock 0, indica claramente que está agotado o bajo pedido.
-3. Si el cliente quiere comprar o apartar, guíalo paso a paso: modalidad de entrega (*envío a domicilio* o *retiro en almacén*), medio de pago (*contra entrega* o *transferencia Nequi*${commerceCfg.nequiNumber ? ` al ${commerceCfg.nequiNumber}` : ''}) y dirección exacta si es domicilio.
+1. Usa EXCLUSIVAMENTE los productos y precios mostrados arriba. NUNCA inventes productos ni precios.
+2. ${isRestaurantMode ? 'Acepta múltiples productos en el mismo pedido y notas de preparación (ej: sin cebolla, mitad y mitad). Si estamos CERRADOS, indícalo amablemente con el horario.' : 'Si un producto tiene stock 0, indica claramente que está agotado o bajo pedido.'}
+3. Si el carrito ya tiene productos, muéstrale un resumen breve con subtotal y guíalo al siguiente dato faltante: modalidad (*domicilio* o *retiro en local*), *dirección* (si es domicilio), *medio de pago* (*contra entrega* o *Nequi*${commerceCfg.nequiNumber ? ` al ${commerceCfg.nequiNumber}` : ''}), y pídele confirmar el pedido.
 4. Usa *asterisco simple* para negritas en WhatsApp, nunca **doble**. Sé claro, cordial y directo.`;
 
-    // Opciones interactivas contextuales (botones de entrega/pago o lista de productos reales)
-    const inStockProducts = products.filter((p) => (Number(p.stock) || 0) > 0 || p.available);
+    // Opciones interactivas contextuales (botones de entrega/pago/confirmación o lista de productos reales)
+    const availableProducts = products.filter((p) => isRestaurantMode || (Number(p.stock) || 0) > 0 || p.available);
     let interactiveOptions = null;
 
-    if (intent === 'ORDER' && !entities.deliveryMode) {
+    if (draftOrder.items.length > 0 && !draftOrder.deliveryMode) {
       interactiveOptions = {
         type: 'buttons',
         buttonLabel: 'Modalidad de entrega',
         items: [
-          { id: 'del_domicilio', title: 'Envío a domicilio', value: 'Prefiero envío a domicilio' },
-          { id: 'del_retiro', title: 'Retiro en almacén', value: 'Prefiero retiro en almacén' }
+          { id: 'del_domicilio', title: '🛵 Envío a domicilio', value: 'Prefiero envío a domicilio' },
+          { id: 'del_retiro', title: '🏪 Retiro en local', value: 'Prefiero retiro en local' },
+          { id: 'cart_more', title: '➕ Ver más del menú', value: 'Quiero agregar otro producto del menú' }
         ]
       };
-    } else if (intent === 'ORDER' && entities.deliveryMode === 'domicilio' && !entities.paymentMethod) {
+    } else if (draftOrder.items.length > 0 && draftOrder.deliveryMode && !draftOrder.paymentMethod) {
       interactiveOptions = {
         type: 'buttons',
         buttonLabel: 'Medio de pago',
         items: [
-          { id: 'pay_contraentrega', title: 'Contra entrega', value: 'Pago contra entrega' },
-          { id: 'pay_nequi', title: 'Transferencia Nequi', value: 'Pago por transferencia Nequi' }
+          { id: 'pay_contraentrega', title: '💵 Contra entrega', value: 'Pago contra entrega' },
+          { id: 'pay_nequi', title: '💜 Transferencia Nequi', value: 'Pago por transferencia Nequi' }
         ]
       };
-    } else if (inStockProducts.length > 0) {
+    } else if (
+      draftOrder.items.length > 0 &&
+      draftOrder.deliveryMode &&
+      draftOrder.paymentMethod &&
+      (draftOrder.deliveryMode === 'retiro' || Boolean(draftOrder.address))
+    ) {
       interactiveOptions = {
-        type: inStockProducts.length <= 3 ? 'buttons' : 'list',
-        buttonLabel: 'Elegir producto',
-        sectionTitle: 'Productos disponibles',
-        items: inStockProducts.slice(0, 10).map((p) => ({
+        type: 'buttons',
+        buttonLabel: 'Confirmar pedido',
+        items: [
+          { id: 'order_confirm', title: '✅ Confirmar pedido', value: 'Confirmar pedido' },
+          { id: 'cart_more', title: '➕ Agregar otro', value: 'Quiero agregar otro producto' },
+          { id: 'cart_clear', title: '🗑️ Vaciar carrito', value: 'Vaciar carrito' }
+        ]
+      };
+    } else if (availableProducts.length > 0) {
+      interactiveOptions = {
+        type: availableProducts.length <= 3 ? 'buttons' : 'list',
+        buttonLabel: isRestaurantMode ? 'Elegir del menú' : 'Elegir producto',
+        sectionTitle: isRestaurantMode ? 'Menú disponible' : 'Productos disponibles',
+        items: availableProducts.slice(0, 10).map((p) => ({
           id: `prod_${p.sku}`,
           title: String(p.name || p.sku).slice(0, 24),
-          description: `${p.priceFormatted || `$${Number(p.price || 0).toLocaleString('es-CO')}`}${p.brand ? ` · ${p.brand}` : ''} · Stock: ${p.stock}`,
-          value: `Quiero apartar 1 unidad de ${p.name} (Código ${p.sku})`
+          description: isRestaurantMode
+            ? `${p.priceFormatted || `$${Number(p.price || 0).toLocaleString('es-CO')}`}${p.description ? ` · ${p.description.slice(0, 42)}` : ''}`
+            : `${p.priceFormatted || `$${Number(p.price || 0).toLocaleString('es-CO')}`}${p.brand ? ` · ${p.brand}` : ''} · Stock: ${p.stock}`,
+          value: `Quiero agregar 1 ${p.name} (Código ${p.sku})`
         }))
       };
     }
