@@ -418,14 +418,17 @@ exports.createOrder = async (req, res, next) => {
 exports.updateOrderStatus = async (req, res, next) => {
   try {
     const { botId } = req.params;
-    await ensureBotAccess(req, botId);
+    const bot = await ensureBotAccess(req, botId);
 
-    const { sk, status } = req.body || {};
+    const { sk, status, notifyCustomer } = req.body || {};
     if (!sk || !status) {
       return res.status(400).json({ success: false, message: 'sk y status son obligatorios' });
     }
 
-    const updated = await CatalogService.updateOrderStatus(botId, sk, status);
+    const updated = await CatalogService.updateOrderStatus(botId, sk, status, {
+      bot,
+      notifyCustomer: notifyCustomer !== false
+    });
     return res.json({ success: true, data: updated });
   } catch (error) {
     if (error.statusCode) {

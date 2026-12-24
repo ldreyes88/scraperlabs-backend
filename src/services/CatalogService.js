@@ -271,9 +271,20 @@ class CatalogService {
           .filter((line) => line !== null)
           .join('\n');
 
-        await WhatsAppService.sendTextMessage({
+        await WhatsAppService.sendInteractiveMessage({
           to: dispatchNumber,
           text: ticketText,
+          interactiveOptions: {
+            type: 'buttons',
+            items: [
+              { id: `ordst|preparing|${order.orderId}`, title: '👨‍🍳 Preparando' },
+              {
+                id: `ordst|shipped|${order.orderId}`,
+                title: deliveryMode === 'retiro' ? '🏪 Listo recoger' : '🛵 En camino'
+              },
+              { id: `ordst|delivered|${order.orderId}`, title: '✅ Entregado' }
+            ]
+          },
           bot
         });
       } catch (dispatchErr) {
@@ -306,9 +317,60 @@ class CatalogService {
   }
 
   /**
-   * Cambia estado de pedido; si pasa a 'cancelled' desde un estado activo, devuelve el stock automáticamente.
+   * Busca un pedido reciente por orderId (usado cuando cocina toca un botón en WhatsApp).
    */
-  static async updateOrderStatus(botId, sk, nextStatus) {
+  static async findOrderByOrderId(botId, orderId) {
+    if (!botId || !orderId) return null;
+    const recent = await BotRecordRepository.listOrders(botId, 60);
+    return recent.find((o) => o.orderId === orderId) || null;
+  }
+
+  /**
+   * Envía notificación automática al cliente por WhatsApp al cambiar el estado del pedido.
+   */
+  static async notifyCustomerOrderStatus(bot, order, nextStatus) {
+    const toPhone = String(order?.customerPhone || '').replace(/\D/g, '');
+    if (!toPhone || !bot) return { sent: false, reason: 'Sin teléfono de cliente' };
+
+    const customerName = order.customerName || 'Cliente';
+    const isPickup = order.deliveryMode === 'retiro';
+    const etaNote = bot?.commerceConfig?.deliveryEta
+      ? `\n⏱️ Tiempo estimado: *${bot.commerceConfig.deliveryEta}*`
+      : '';
+    const pickupNote = bot?.commerceConfig?.pickupAddress
+      ? ` en *${bot.commerceConfig.pickupAddress}*`
+      : '';
+
+    let text = '';
+    if (nextStatus === 'preparing') {
+      text = `👨‍🍳 *¡Tu pedido #${order.orderId} ya está en preparación!*\n\nHola ${customerName}, en *${bot.name}* ya empezamos a preparar tu pedido.${etaNote}`;
+    } else if (nextStatus === 'shipped') {
+      text = isPickup
+        ? `🏪 *¡Tu pedido #${order.orderId} está listo para recoger!*\n\nHola ${customerName}, ya puedes pasar por tu pedido en *${bot.name}*${pickupNote}. Total: *${formatCOP(order.total)}*.`
+        : `🛵 *¡Tu pedido #${order.orderId} ya va en camino!*\n\nHola ${customerName}, tu domiciliario salió de *${bot.name}* hacia *${order.address || 'tu dirección'}*.\nTotal: *${formatCOP(order.total)}* (${order.paymentMethod || 'contra_entrega'}).`;
+    } else if (nextStatus === 'delivered') {
+      text = `✅ *¡Pedido #${order.orderId} entregado!*\n\nGracias por tu compra en *${bot.name}*, ${customerName}. ¡Que lo disfrutes! 🙌`;
+    } else if (nextStatus === 'cancelled') {
+      text = `❌ *Pedido #${order.orderId} cancelado*\n\nHola ${customerName}, tu pedido en *${bot.name}* fue cancelado. Si necesitas ayuda o quieres hacer uno nuevo, escríbenos por aquí.`;
+    } else {
+      return { sent: false, reason: `Estado ${nextStatus} sin notificación automática` };
+    }
+
+    try {
+      const WhatsAppService = require('./WhatsAppService');
+      const res = await WhatsAppService.sendTextMessage({ to: toPhone, text, bot });
+      return { sent: Boolean(res?.success), result: res };
+    } catch (err) {
+      console.warn('[CatalogService] Error notificando estado al cliente:', err.message);
+      return { sent: false, error: err.message };
+    }
+  }
+
+  /**
+   * Cambia estado de pedido; devuelve stock si pasa a 'cancelled' (en modo no-restaurante)
+   * y notifica automáticamente al cliente por WhatsApp.
+   */
+  static async updateOrderStatus(botId, sk, nextStatus, { bot = null, notifyCustomer = true } = {}) {
     const existing = await BotRecordRepository.getOrder(botId, sk);
     if (!existing) {
       throw new Error('Pedido no encontrado');
@@ -316,7 +378,24 @@ class CatalogService {
 
     const updated = await BotRecordRepository.updateOrderStatus(botId, sk, nextStatus);
 
-    if (existing.status !== 'cancelled' && nextStatus === 'cancelled' && Array.isArray(existing.items)) {
+    let resolvedBot = bot;
+    if (!resolvedBot) {
+      try {
+        const BotRepository = require('../repositories/BotRepository');
+        resolvedBot = await BotRepository.getById(botId);
+      } catch {
+        resolvedBot = null;
+      }
+    }
+
+    const isRestaurantMode = Boolean(resolvedBot?.commerceConfig?.restaurantMode);
+
+    if (
+      !isRestaurantMode &&
+      existing.status !== 'cancelled' &&
+      nextStatus === 'cancelled' &&
+      Array.isArray(existing.items)
+    ) {
       for (const item of existing.items) {
         if (item.sku && item.quantity > 0) {
           await BotRecordRepository.incrementProductStock(botId, item.sku, item.quantity).catch(() => {});
@@ -324,7 +403,15 @@ class CatalogService {
       }
     }
 
-    return updated;
+    let customerNotification = { sent: false };
+    if (notifyCustomer && existing.status !== nextStatus && resolvedBot) {
+      customerNotification = await this.notifyCustomerOrderStatus(resolvedBot, updated, nextStatus);
+    }
+
+    return {
+      ...updated,
+      customerNotified: Boolean(customerNotification.sent)
+    };
   }
 }
 

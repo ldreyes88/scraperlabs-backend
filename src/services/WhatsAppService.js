@@ -877,12 +877,14 @@ class WhatsAppService {
 
     // Extraer texto según tipo de mensaje
     let userText = '';
+    let interactiveReplyId = '';
     if (messageObj.type === 'text') {
       userText = messageObj.text?.body || '';
     } else if (messageObj.type === 'interactive') {
       const replyObj = messageObj.interactive?.button_reply || messageObj.interactive?.list_reply || {};
       const replyId = String(replyObj.id || '').trim();
       const replyTitle = String(replyObj.title || '').trim();
+      interactiveReplyId = replyId;
 
       if (replyId.startsWith('prod_')) {
         const sku = replyId.slice(5);
@@ -961,6 +963,102 @@ class WhatsAppService {
 
     const botId = targetBot?.botId || 'scrapy';
     const sessionId = `wa_${botId}_${fromNumber}`;
+
+    // 1.5 Acción directa desde comanda de cocina/despacho (botones: Preparando / En camino / Entregado)
+    if (interactiveReplyId && interactiveReplyId.startsWith('ordst|')) {
+      const [, nextStatus, orderId] = interactiveReplyId.split('|');
+      const senderDigits = String(fromNumber || '').replace(/\D/g, '');
+      const allowedNumbers = [
+        targetBot?.commerceConfig?.dispatchWhatsappNumber,
+        targetBot?.channels?.whatsapp?.leadNotificationNumber,
+        targetBot?.channels?.whatsapp?.humanSupportNumber,
+        targetBot?.channels?.whatsapp?.agentPhoneNumber
+      ]
+        .map((n) => String(n || '').replace(/\D/g, ''))
+        .filter(Boolean);
+
+      const isAuthorized =
+        allowedNumbers.length === 0 ||
+        allowedNumbers.some((n) => n === senderDigits || senderDigits.endsWith(n) || n.endsWith(senderDigits));
+
+      if (!isAuthorized) {
+        await this.sendTextMessage({
+          to: fromNumber,
+          text: '⚠️ Solo el número autorizado de cocina/despacho puede actualizar el estado de este pedido.',
+          contextMessageId: messageObj.id,
+          bot: targetBot
+        });
+        return { success: false, botId, reason: 'unauthorized_order_status_update' };
+      }
+
+      const CatalogService = require('./CatalogService');
+      const order = await CatalogService.findOrderByOrderId(botId, orderId);
+      if (!order) {
+        await this.sendTextMessage({
+          to: fromNumber,
+          text: `⚠️ No encontré el pedido *#${orderId}* en los registros recientes.`,
+          contextMessageId: messageObj.id,
+          bot: targetBot
+        });
+        return { success: false, botId, reason: 'order_not_found' };
+      }
+
+      const updated = await CatalogService.updateOrderStatus(botId, order.sk, nextStatus, {
+        bot: targetBot,
+        notifyCustomer: true
+      });
+
+      const statusLabels = {
+        preparing: '👨‍🍳 En preparación',
+        shipped: order.deliveryMode === 'retiro' ? '🏪 Listo para recoger' : '🛵 En camino',
+        delivered: '✅ Entregado',
+        cancelled: '❌ Cancelado'
+      };
+      const label = statusLabels[nextStatus] || nextStatus;
+      const notifyInfo = updated.customerNotified
+        ? 'Se notificó automáticamente al cliente por WhatsApp.'
+        : 'Estado guardado en el panel.';
+
+      const nextButtons =
+        nextStatus === 'preparing'
+          ? [
+              {
+                id: `ordst|shipped|${order.orderId}`,
+                title: order.deliveryMode === 'retiro' ? '🏪 Listo recoger' : '🛵 En camino'
+              },
+              { id: `ordst|delivered|${order.orderId}`, title: '✅ Entregado' }
+            ]
+          : nextStatus === 'shipped'
+          ? [{ id: `ordst|delivered|${order.orderId}`, title: '✅ Entregado' }]
+          : [];
+
+      const confirmText = `✅ *Pedido #${order.orderId}* actualizado a *${label}*.\n${notifyInfo}`;
+      if (nextButtons.length > 0) {
+        await this.sendInteractiveMessage({
+          to: fromNumber,
+          text: confirmText,
+          interactiveOptions: { type: 'buttons', items: nextButtons },
+          contextMessageId: messageObj.id,
+          bot: targetBot
+        });
+      } else {
+        await this.sendTextMessage({
+          to: fromNumber,
+          text: confirmText,
+          contextMessageId: messageObj.id,
+          bot: targetBot
+        });
+      }
+
+      return {
+        success: true,
+        botId,
+        action: 'ORDER_STATUS_UPDATED_FROM_WHATSAPP',
+        orderId: order.orderId,
+        status: nextStatus,
+        customerNotified: Boolean(updated.customerNotified)
+      };
+    }
 
     console.log(`[WhatsAppService] Mensaje recibido de ${contactName} (${fromNumber}): "${userText}" -> Asignado a Bot: ${botId}`);
 
