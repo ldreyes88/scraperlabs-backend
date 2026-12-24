@@ -4,6 +4,7 @@ const BotRecordRepository = require('../repositories/BotRecordRepository');
 const BookingService = require('../services/BookingService');
 const CatalogService = require('../services/CatalogService');
 const { nowColombiaISO } = require('../utils/time');
+const { hasCapability } = require('../config/plans');
 
 const ensureBotAccess = async (req, botId) => {
   const bot = await BotRepository.getById(botId);
@@ -79,6 +80,45 @@ exports.updateOperationsConfig = async (req, res, next) => {
     await ensureBotAccess(req, botId);
 
     const { template, capabilities, bookingConfig, commerceConfig, followUpConfig } = req.body || {};
+    const tenant = req.tenant;
+
+    if (tenant && !tenant.isAdmin) {
+      const allowedCaps = Array.isArray(tenant.allowedCapabilities) ? tenant.allowedCapabilities : [];
+      const allowedTemplates = Array.isArray(tenant.allowedTemplates) ? tenant.allowedTemplates : ['services'];
+
+      if (template !== undefined && !allowedTemplates.includes(template)) {
+        return res.status(403).json({
+          success: false,
+          code: 'PLAN_CAPABILITY_RESTRICTED',
+          message: `Tu plan (${tenant.planName || tenant.plan}) no incluye la plantilla "${template}". Mejora tu plan para habilitarla.`
+        });
+      }
+
+      if (Array.isArray(capabilities)) {
+        for (const cap of capabilities) {
+          if (['appointments', 'catalog'].includes(cap) && !hasCapability(allowedCaps, cap)) {
+            return res.status(403).json({
+              success: false,
+              code: 'PLAN_CAPABILITY_RESTRICTED',
+              message: `Tu plan (${tenant.planName || tenant.plan}) no incluye el módulo "${cap === 'appointments' ? 'Agenda y Citas' : 'Catálogo y Pedidos'}". Mejora tu plan para activarlo.`
+            });
+          }
+        }
+      }
+
+      if (
+        followUpConfig &&
+        (followUpConfig.abandonedEnabled || followUpConfig.reengagementEnabled) &&
+        !hasCapability(allowedCaps, 'followups')
+      ) {
+        return res.status(403).json({
+          success: false,
+          code: 'PLAN_CAPABILITY_RESTRICTED',
+          message: `Tu plan (${tenant.planName || tenant.plan}) no incluye seguimiento automático. Mejora al plan Negocio Pro o Empresa.`
+        });
+      }
+    }
+
     const updatePayload = {};
     if (template !== undefined) updatePayload.template = template;
     if (Array.isArray(capabilities)) updatePayload.capabilities = capabilities;

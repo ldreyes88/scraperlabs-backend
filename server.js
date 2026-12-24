@@ -219,6 +219,7 @@ app.put('/api/bots/knowledge/:knowledgeId', verifyAuth, resolveTenant, botsHandl
 app.delete('/api/bots/knowledge/:knowledgeId', verifyAuth, resolveTenant, botsHandler.deleteKnowledgeItem);
 app.post('/api/bots', verifyAuth, resolveTenant, botsHandler.createBot);
 app.put('/api/bots/:botId', verifyAuth, resolveTenant, botsHandler.updateBot);
+app.post('/api/bots/:botId/avatar', verifyAuth, resolveTenant, botsHandler.uploadBotAvatar);
 app.delete('/api/bots/:botId', verifyAuth, resolveTenant, botsHandler.deleteBot);
 app.post('/api/bots/:botId/train', verifyAuth, resolveTenant, botsHandler.trainBot);
 

@@ -1,0 +1,142 @@
+// src/config/plans.js
+
+const PLANS = {
+  free: {
+    id: 'free',
+    name: 'Prueba Gratis',
+    maxBots: 1,
+    maxPipelines: 0,
+    aiEnabled: false,
+    allowedCapabilities: ['web_chat'],
+    allowedTemplates: ['services']
+  },
+  basic_flows: {
+    id: 'basic_flows',
+    name: 'Flujos Básicos',
+    maxBots: 1,
+    maxPipelines: 0,
+    aiEnabled: false,
+    allowedCapabilities: ['web_chat', 'whatsapp', 'appointments', 'catalog'],
+    allowedTemplates: ['services', 'barbershop', 'ecommerce']
+  },
+  starter: {
+    id: 'starter',
+    name: 'Starter IA',
+    maxBots: 1,
+    maxPipelines: 1,
+    aiEnabled: true,
+    allowedCapabilities: ['web_chat', 'whatsapp', 'rag_scraping'],
+    allowedTemplates: ['services']
+  },
+  pro: {
+    id: 'pro',
+    name: 'Negocio Pro',
+    maxBots: 2,
+    maxPipelines: 2,
+    aiEnabled: true,
+    allowedCapabilities: ['web_chat', 'whatsapp', 'rag_scraping', 'appointments', 'catalog', 'followups'],
+    allowedTemplates: ['services', 'barbershop', 'ecommerce']
+  },
+  enterprise: {
+    id: 'enterprise',
+    name: 'Empresa',
+    maxBots: 5,
+    maxPipelines: 5,
+    aiEnabled: true,
+    allowedCapabilities: ['*'],
+    allowedTemplates: ['services', 'barbershop', 'ecommerce']
+  }
+};
+
+const VALID_PLAN_IDS = Object.keys(PLANS);
+
+function normalizePlanId(planId) {
+  const clean = String(planId || '').trim().toLowerCase();
+  if (PLANS[clean]) return clean;
+  return null;
+}
+
+function getPlanConfig(planId = 'free') {
+  const normalized = normalizePlanId(planId);
+  return PLANS[normalized || 'free'];
+}
+
+function hasCapability(allowedCapabilities = [], capability) {
+  if (!Array.isArray(allowedCapabilities)) return false;
+  if (allowedCapabilities.includes('*')) return true;
+  return allowedCapabilities.includes(capability);
+}
+
+/**
+ * Resuelve el plan efectivo y cuotas de un usuario de DynamoDB.
+ * - Si el usuario tiene `dbUser.plan` válido, usa ese plan como base.
+ * - Retrocompatibilidad: usuarios empresariales antiguos sin campo `plan`
+ *   conservan acceso completo tipo `pro` (y `maxBots: 3` si no tenían límite).
+ * - Usuarios nuevos sin plan explícito caen en `free` (1 bot, sin IA y sin WhatsApp).
+ */
+function resolveUserPlan(dbUser = null) {
+  if (!dbUser) {
+    const freePlan = PLANS.free;
+    return {
+      plan: freePlan.id,
+      planName: freePlan.name,
+      aiEnabled: freePlan.aiEnabled,
+      allowedCapabilities: [...freePlan.allowedCapabilities],
+      allowedTemplates: [...freePlan.allowedTemplates],
+      planLimits: {
+        maxBots: freePlan.maxBots,
+        maxPipelines: freePlan.maxPipelines
+      }
+    };
+  }
+
+  const explicitPlanId = normalizePlanId(dbUser.plan);
+  const isLegacyEnterprise =
+    !explicitPlanId &&
+    (dbUser.hasEnterpriseAccess === true ||
+      (Array.isArray(dbUser.clientIds) && dbUser.clientIds.length > 0));
+
+  const basePlan = explicitPlanId
+    ? PLANS[explicitPlanId]
+    : isLegacyEnterprise
+      ? PLANS.pro
+      : PLANS.free;
+
+  const rawMaxBots = dbUser?.planLimits?.maxBots;
+  const rawMaxPipelines = dbUser?.planLimits?.maxPipelines;
+
+  const maxBots =
+    rawMaxBots !== undefined && rawMaxBots !== null && !Number.isNaN(Number(rawMaxBots))
+      ? Math.max(0, Number(rawMaxBots))
+      : isLegacyEnterprise
+        ? 3
+        : basePlan.maxBots;
+
+  const maxPipelines =
+    rawMaxPipelines !== undefined && rawMaxPipelines !== null && !Number.isNaN(Number(rawMaxPipelines))
+      ? Math.max(0, Number(rawMaxPipelines))
+      : isLegacyEnterprise
+        ? 3
+        : basePlan.maxPipelines;
+
+  return {
+    plan: basePlan.id,
+    planName: basePlan.name,
+    aiEnabled: basePlan.aiEnabled,
+    allowedCapabilities: [...basePlan.allowedCapabilities],
+    allowedTemplates: [...basePlan.allowedTemplates],
+    planLimits: {
+      maxBots,
+      maxPipelines
+    }
+  };
+}
+
+module.exports = {
+  PLANS,
+  VALID_PLAN_IDS,
+  normalizePlanId,
+  getPlanConfig,
+  hasCapability,
+  resolveUserPlan
+};

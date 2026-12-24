@@ -73,6 +73,10 @@ class UserRepository {
       email: userData.email,
       role: userData.role || 'user',
       hasEnterpriseAccess: userData.hasEnterpriseAccess === true,
+      plan: userData.plan || 'free',
+      ...(userData.planLimits && typeof userData.planLimits === 'object'
+        ? { planLimits: userData.planLimits }
+        : {}),
       isActive: userData.isActive !== undefined ? userData.isActive : true,
       createdAt: now,
       updatedAt: now,
@@ -108,7 +112,17 @@ class UserRepository {
     };
 
     // Campos permitidos para actualizar
-    const allowedFields = ['role', 'hasEnterpriseAccess', 'isActive', 'metadata', 'apiKey', 'apiKeyLastUsed', 'clientIds'];
+    const allowedFields = [
+      'role',
+      'hasEnterpriseAccess',
+      'plan',
+      'planLimits',
+      'isActive',
+      'metadata',
+      'apiKey',
+      'apiKeyLastUsed',
+      'clientIds'
+    ];
     
     for (const [key, value] of Object.entries(updates)) {
       if (allowedFields.includes(key)) {

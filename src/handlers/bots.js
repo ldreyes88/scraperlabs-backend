@@ -2,6 +2,9 @@
 const BotRepository = require('../repositories/BotRepository');
 const BotKnowledgeRepository = require('../repositories/BotKnowledgeRepository');
 const BotTrainingService = require('../services/BotTrainingService');
+const S3MediaService = require('../services/S3MediaService');
+const WhatsAppService = require('../services/WhatsAppService');
+const { hasCapability } = require('../config/plans');
 const { successResponse, errorResponse } = require('../utils/response');
 
 const canAccessBot = (tenant, bot) => {
@@ -45,6 +48,11 @@ exports.getAllBots = async (req, res, next) => {
       success: true,
       data: bots,
       total: bots.length,
+      plan: tenant?.plan || 'free',
+      planName: tenant?.planName || 'Prueba Gratis',
+      aiEnabled: tenant?.aiEnabled ?? false,
+      allowedCapabilities: tenant?.allowedCapabilities || ['web_chat'],
+      allowedTemplates: tenant?.allowedTemplates || ['services'],
       planLimits: tenant?.planLimits || null
     });
   } catch (error) {
@@ -89,6 +97,14 @@ exports.getBot = async (req, res, next) => {
 exports.getBotKnowledge = async (req, res, next) => {
   try {
     const { botId } = req.params;
+    const bot = await BotRepository.getById(botId);
+    if (!bot) {
+      return res.status(404).json({ success: false, message: `Bot ${botId} no encontrado` });
+    }
+    if (!canAccessBot(req.tenant, bot)) {
+      return res.status(403).json({ success: false, message: 'No tienes permisos para acceder a este bot' });
+    }
+
     const knowledge = await BotKnowledgeRepository.getByBotId(botId);
 
     return res.json({
@@ -112,6 +128,9 @@ exports.createKnowledgeItem = async (req, res, next) => {
     const bot = await BotRepository.getById(botId);
     if (!bot) {
       return res.status(404).json({ success: false, message: `Bot ${botId} no encontrado` });
+    }
+    if (!canAccessBot(req.tenant, bot)) {
+      return res.status(403).json({ success: false, message: 'No tienes permisos para modificar este bot' });
     }
 
     const item = await BotKnowledgeRepository.create({
@@ -145,6 +164,11 @@ exports.updateKnowledgeItem = async (req, res, next) => {
       return res.status(404).json({ success: false, message: `Conocimiento ${knowledgeId} no encontrado` });
     }
 
+    const bot = await BotRepository.getById(existing.botId);
+    if (bot && !canAccessBot(req.tenant, bot)) {
+      return res.status(403).json({ success: false, message: 'No tienes permisos para modificar este conocimiento' });
+    }
+
     const updated = await BotKnowledgeRepository.create({
       ...existing,
       ...req.body,
@@ -167,6 +191,14 @@ exports.updateKnowledgeItem = async (req, res, next) => {
 exports.deleteKnowledgeItem = async (req, res, next) => {
   try {
     const { knowledgeId } = req.params;
+    const existing = await BotKnowledgeRepository.getById(knowledgeId);
+    if (existing) {
+      const bot = await BotRepository.getById(existing.botId);
+      if (bot && !canAccessBot(req.tenant, bot)) {
+        return res.status(403).json({ success: false, message: 'No tienes permisos para eliminar este conocimiento' });
+      }
+    }
+
     await BotKnowledgeRepository.delete(knowledgeId);
 
     return res.json({
@@ -183,11 +215,30 @@ exports.deleteKnowledgeItem = async (req, res, next) => {
  */
 exports.createBot = async (req, res, next) => {
   try {
-    const { botId, name, clientId: requestedClientId, systemPrompt, avatarUrl, channels, targetUrls } = req.body;
+    const {
+      botId,
+      name,
+      clientId: requestedClientId,
+      systemPrompt,
+      avatarUrl,
+      channels,
+      targetUrls,
+      template: requestedTemplate,
+      capabilities: requestedCapabilities,
+      aiEnabled: requestedAiEnabled
+    } = req.body;
     const tenant = req.tenant;
 
-    // Para usuarios no admin, asignar automáticamente su workspace (personal o empresarial autorizado)
     let resolvedClientId = requestedClientId;
+    let resolvedTemplate = requestedTemplate || 'services';
+    let resolvedCapabilities = Array.isArray(requestedCapabilities) ? [...requestedCapabilities] : [];
+    let resolvedChannels = channels || {
+      web: { enabled: true, allowedDomains: ['*'] },
+      whatsapp: { enabled: false, phoneNumber: '' }
+    };
+    let resolvedTargetUrls = Array.isArray(targetUrls) ? targetUrls : [];
+    let resolvedAiEnabled = requestedAiEnabled !== false;
+
     if (tenant && !tenant.isAdmin) {
       const allowed = Array.isArray(tenant.clientIds) ? tenant.clientIds : [];
       resolvedClientId =
@@ -196,16 +247,52 @@ exports.createBot = async (req, res, next) => {
           : tenant.defaultClientId;
 
       // Validar cuota de bots según el plan del usuario
-      const maxBots = tenant.planLimits?.maxBots ?? 3;
+      const maxBots = tenant.planLimits?.maxBots ?? 1;
       const botsArrays = await Promise.all(allowed.map((cId) => BotRepository.getByClientId(cId)));
       const currentBotCount = botsArrays.flat().length;
       if (currentBotCount >= maxBots) {
         return res.status(403).json({
           success: false,
           code: 'PLAN_LIMIT_REACHED',
-          message: `Alcanzaste el límite de tu plan (${maxBots} agentes). Mejora tu plan para crear más agentes.`
+          message: `Alcanzaste el límite de tu plan ${tenant.planName || tenant.plan} (${maxBots} agente${maxBots === 1 ? '' : 's'}). Mejora tu plan para crear más agentes.`
         });
       }
+
+      const allowedCaps = Array.isArray(tenant.allowedCapabilities) ? tenant.allowedCapabilities : ['web_chat'];
+      const allowedTemplates = Array.isArray(tenant.allowedTemplates) ? tenant.allowedTemplates : ['services'];
+
+      if (!allowedTemplates.includes(resolvedTemplate)) {
+        return res.status(403).json({
+          success: false,
+          code: 'PLAN_CAPABILITY_RESTRICTED',
+          message: `Tu plan (${tenant.planName || tenant.plan}) no incluye la plantilla "${resolvedTemplate}". Mejora tu plan para crear este tipo de agente.`
+        });
+      }
+
+      for (const cap of resolvedCapabilities) {
+        if (['appointments', 'catalog'].includes(cap) && !hasCapability(allowedCaps, cap)) {
+          return res.status(403).json({
+            success: false,
+            code: 'PLAN_CAPABILITY_RESTRICTED',
+            message: `Tu plan (${tenant.planName || tenant.plan}) no incluye el módulo "${cap === 'appointments' ? 'Agenda y Citas' : 'Catálogo y Pedidos'}".`
+          });
+        }
+      }
+
+      if (resolvedChannels?.whatsapp?.enabled && !hasCapability(allowedCaps, 'whatsapp')) {
+        return res.status(403).json({
+          success: false,
+          code: 'PLAN_CAPABILITY_RESTRICTED',
+          message: `Tu plan (${tenant.planName || tenant.plan}) no incluye conexión a WhatsApp Cloud API. Mejora tu plan para activar WhatsApp.`
+        });
+      }
+
+      if (resolvedTargetUrls.length > 0 && !hasCapability(allowedCaps, 'rag_scraping')) {
+        resolvedTargetUrls = [];
+      }
+
+      // En planes sin IA (free / basic_flows), forzar aiEnabled = false
+      resolvedAiEnabled = Boolean(tenant.aiEnabled);
     }
 
     if (!botId || !name || !resolvedClientId) {
@@ -229,13 +316,13 @@ exports.createBot = async (req, res, next) => {
       clientId: resolvedClientId,
       ownerUserId: tenant?.userId || req.user?.userId || null,
       ownerEmail: tenant?.email || req.user?.email || null,
-      systemPrompt: systemPrompt || '',
+      template: resolvedTemplate,
+      capabilities: resolvedCapabilities,
+      aiEnabled: resolvedAiEnabled,
+      systemPrompt: resolvedAiEnabled ? (systemPrompt || '') : '',
       avatarUrl: avatarUrl || '/images/scrapy.png',
-      targetUrls: targetUrls || [],
-      channels: channels || {
-        web: { enabled: true, allowedDomains: ['*'] },
-        whatsapp: { enabled: false, phoneNumber: '' }
-      },
+      targetUrls: resolvedTargetUrls,
+      channels: resolvedChannels,
       branding: req.body.branding || {
         primaryColor: '#4f46e5',
         secondaryColor: '#f97316',
@@ -278,13 +365,25 @@ exports.updateBot = async (req, res, next) => {
 
     const payload = { ...req.body };
 
-    // Impedir que un usuario no admin mueva el bot a un tenant que no le pertenece
+    // Impedir que un usuario no admin mueva el bot a un tenant que no le pertenece o active funciones fuera de su plan
     if (req.tenant && !req.tenant.isAdmin) {
       if (payload.clientId && !req.tenant.clientIds.includes(payload.clientId)) {
         payload.clientId = existing.clientId;
       }
       if (!payload.clientId) {
         payload.clientId = existing.clientId;
+      }
+
+      const allowedCaps = Array.isArray(req.tenant.allowedCapabilities) ? req.tenant.allowedCapabilities : ['web_chat'];
+      if (payload.channels?.whatsapp?.enabled && !hasCapability(allowedCaps, 'whatsapp')) {
+        return res.status(403).json({
+          success: false,
+          code: 'PLAN_CAPABILITY_RESTRICTED',
+          message: `Tu plan (${req.tenant.planName || req.tenant.plan}) no incluye conexión a WhatsApp Cloud API.`
+        });
+      }
+      if (!req.tenant.aiEnabled) {
+        payload.aiEnabled = false;
       }
     }
 
@@ -386,6 +485,19 @@ exports.trainBot = async (req, res, next) => {
         message: `Bot ${botId} no encontrado`
       });
     }
+    if (!canAccessBot(req.tenant, bot)) {
+      return res.status(403).json({
+        success: false,
+        message: 'No tienes permisos para entrenar este bot'
+      });
+    }
+    if (req.tenant && !req.tenant.isAdmin && !hasCapability(req.tenant.allowedCapabilities, 'rag_scraping')) {
+      return res.status(403).json({
+        success: false,
+        code: 'PLAN_CAPABILITY_RESTRICTED',
+        message: `Tu plan (${req.tenant.planName || req.tenant.plan}) no incluye entrenamiento automático por scraping de URLs.`
+      });
+    }
 
     const urlsToTrain = targetUrls || bot.targetUrls || [];
     if (!urlsToTrain || urlsToTrain.length === 0) {
@@ -421,6 +533,77 @@ exports.trainBot = async (req, res, next) => {
     return res.json({
       ...result,
       message: `Entrenamiento completado (${result.pagesProcessed}/${urlsToTrain.length} URLs procesadas)`
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/bots/:botId/avatar
+ * Sube el icono/avatar del bot a S3 (https://media.influenty.com/scraperlabs/bots/...)
+ * y opcionalmente sincroniza la foto de perfil en WhatsApp Cloud API.
+ */
+exports.uploadBotAvatar = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    const { fileData, contentType, filename, syncWhatsApp = false } = req.body || {};
+
+    const bot = await BotRepository.getById(botId);
+    if (!bot) {
+      return res.status(404).json({ success: false, message: `Bot ${botId} no encontrado` });
+    }
+    if (!canAccessBot(req.tenant, bot)) {
+      return res.status(403).json({
+        success: false,
+        message: 'No tienes permisos para actualizar el icono de este bot'
+      });
+    }
+
+    let parsed;
+    try {
+      parsed = S3MediaService.parseBase64Image(fileData, contentType, filename);
+    } catch (validationError) {
+      return res.status(400).json({
+        success: false,
+        message: validationError.message
+      });
+    }
+
+    const previousAvatarUrl = bot.avatarUrl || '';
+    const uploaded = await S3MediaService.uploadBotAvatar({
+      botId: bot.botId,
+      buffer: parsed.buffer,
+      contentType: parsed.contentType
+    });
+
+    const updatedBot = await BotRepository.update(bot.botId, {
+      avatarUrl: uploaded.url,
+      avatarS3Key: uploaded.key
+    });
+
+    if (previousAvatarUrl && previousAvatarUrl !== uploaded.url && S3MediaService.isManagedBotAvatarUrl(previousAvatarUrl)) {
+      S3MediaService.deleteBotAvatarByUrl(previousAvatarUrl).catch(() => {});
+    }
+
+    let whatsappSync = { synced: false, skipped: true, reason: 'Sincronización con WhatsApp no solicitada.' };
+    if (syncWhatsApp === true || syncWhatsApp === 'true') {
+      whatsappSync = await WhatsAppService.updateBusinessProfilePicture({
+        bot: updatedBot,
+        buffer: parsed.buffer,
+        contentType: parsed.contentType,
+        fileName: filename || `${bot.botId}.${parsed.ext}`
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: whatsappSync.synced
+        ? 'Icono guardado en S3 y actualizado en WhatsApp Business.'
+        : 'Icono guardado correctamente en S3.',
+      asset: uploaded,
+      whatsappSync,
+      data: updatedBot
     });
   } catch (error) {
     next(error);

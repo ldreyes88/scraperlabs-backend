@@ -1,7 +1,8 @@
 scraperlab-backend/
 ├── src/
 │   ├── config/
-│   │   └── database.js                 (Configuración DynamoDB: Providers, Domains, Pipelines, Nodes, etc.)
+│   │   ├── database.js                 (Configuración DynamoDB: Providers, Domains, Pipelines, Nodes, etc.)
+│   │   └── plans.js                    (Catálogo declarativo de planes, cuotas y capacidades por usuario)
 │   ├── handlers/
 │   │   ├── analytics.js                (Telemetría /track y dashboard de analítica multi-tenant)
 │   │   ├── aiUsage.js                  (Dashboard de consumo exacto de tokens y costos estimados de IA)
@@ -22,7 +23,8 @@ scraperlab-backend/
 │   ├── services/
 │   │   ├── AnalyticsService.js         (Motor de analítica multi-tenant, deduplicación y agregación atómica)
 │   │   ├── AgentOrchestratorService.js (Orquestador multi-agente: Router, RAG, Lead Qualifier, Handoff)
-│   │   ├── WhatsAppService.js          (Servicio de integración WhatsApp Cloud API de Meta multi-empresa)
+│   │   ├── WhatsAppService.js          (Servicio de integración WhatsApp Cloud API de Meta multi-empresa y perfil)
+│   │   ├── S3MediaService.js           (Gestión de avatares de bots en S3 bajo media.influenty.com/scraperlabs/bots/)
 │   │   ├── EmailService.js             (Email Hub Multi-Marca para Oferty, Influenty y ScraperLabs con supresión y fallback)
 │   │   ├── EmailCampaignService.js     (Campañas y plantillas por empresa gestionada con audiencia deduplicada y envío a pendientes)
 │   │   ├── BotTrainingService.js       (Pipeline de ingesta de URLs, limpieza y extracción semántica)

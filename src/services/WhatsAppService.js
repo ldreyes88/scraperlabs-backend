@@ -368,6 +368,129 @@ class WhatsAppService {
   }
 
   /**
+   * Actualiza la foto de perfil del número de WhatsApp Business (Meta Cloud API)
+   * usando Resumable Upload API + endpoint whatsapp_business_profile.
+   * Meta solo acepta JPEG o PNG (máximo 5 MB).
+   */
+  static async updateBusinessProfilePicture({ bot = null, buffer, contentType = 'image/png', fileName = 'avatar.png' }) {
+    const credentials = this.getWhatsAppCredentials(bot);
+    const appId = bot?.channels?.whatsapp?.metaAppId || process.env.META_APP_ID || '2146299552648895';
+
+    if (!credentials.isEnabled) {
+      return { synced: false, skipped: true, reason: 'El canal de WhatsApp no está habilitado para este bot.' };
+    }
+    if (!credentials.phoneNumberId || !credentials.accessToken) {
+      return {
+        synced: false,
+        skipped: true,
+        reason: 'Faltan Phone Number ID o Access Token de WhatsApp Cloud API.'
+      };
+    }
+    if (!appId) {
+      return { synced: false, skipped: true, reason: 'Falta META_APP_ID configurado en el servidor.' };
+    }
+
+    const normalizedMime = contentType === 'image/jpg' ? 'image/jpeg' : String(contentType || '').toLowerCase();
+    if (!['image/jpeg', 'image/png'].includes(normalizedMime)) {
+      return {
+        synced: false,
+        skipped: true,
+        reason: 'Meta WhatsApp solo permite fotos de perfil en formato JPG o PNG (la imagen sí quedó guardada para la web).'
+      };
+    }
+
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      return { synced: false, error: 'Buffer de imagen vacío.' };
+    }
+    if (buffer.length > 5 * 1024 * 1024) {
+      return { synced: false, error: 'La imagen supera el límite de 5 MB de Meta WhatsApp.' };
+    }
+
+    try {
+      // Paso 1: Crear sesión de Resumable Upload API
+      const createSessionUrl = `https://graph.facebook.com/${credentials.apiVersion}/${appId}/uploads`;
+      const sessionRes = await axios.post(createSessionUrl, null, {
+        params: {
+          file_length: buffer.length,
+          file_type: normalizedMime,
+          file_name: fileName || (normalizedMime === 'image/png' ? 'bot-avatar.png' : 'bot-avatar.jpg')
+        },
+        headers: {
+          Authorization: `Bearer ${credentials.accessToken}`
+        },
+        timeout: 20000
+      });
+
+      const uploadSessionId = sessionRes.data?.id;
+      if (!uploadSessionId) {
+        return {
+          synced: false,
+          error: 'Meta no devolvió un ID de sesión de subida (Resumable Upload).'
+        };
+      }
+
+      // Paso 2: Subir bytes de la imagen para obtener el handle `h`
+      const uploadUrl = `https://graph.facebook.com/${credentials.apiVersion}/${uploadSessionId}`;
+      const uploadRes = await axios.post(uploadUrl, buffer, {
+        headers: {
+          Authorization: `OAuth ${credentials.accessToken}`,
+          file_offset: 0,
+          'Content-Type': normalizedMime
+        },
+        maxBodyLength: Infinity,
+        maxContentLength: Infinity,
+        timeout: 30000
+      });
+
+      const profilePictureHandle = uploadRes.data?.h;
+      if (!profilePictureHandle) {
+        return {
+          synced: false,
+          error: 'Meta no devolvió profile_picture_handle tras subir la imagen.'
+        };
+      }
+
+      // Paso 3: Aplicar el handle al perfil de WhatsApp Business
+      const profileUrl = `https://graph.facebook.com/${credentials.apiVersion}/${credentials.phoneNumberId}/whatsapp_business_profile`;
+      const profileRes = await axios.post(
+        profileUrl,
+        {
+          messaging_product: 'whatsapp',
+          profile_picture_handle: profilePictureHandle
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${credentials.accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: 20000
+        }
+      );
+
+      console.log(
+        `[WhatsAppService] Foto de perfil actualizada en WhatsApp para phoneNumberId=${credentials.phoneNumberId}`
+      );
+
+      return {
+        synced: true,
+        phoneNumberId: credentials.phoneNumberId,
+        data: profileRes.data
+      };
+    } catch (error) {
+      const metaErr = error.response?.data?.error?.message || error.response?.data || error.message;
+      console.error(
+        `[WhatsAppService] Error actualizando foto de perfil en WhatsApp (${credentials.phoneNumberId}):`,
+        JSON.stringify(error.response?.data || error.message)
+      );
+      return {
+        synced: false,
+        status: error.response?.status,
+        error: typeof metaErr === 'string' ? metaErr : JSON.stringify(metaErr)
+      };
+    }
+  }
+
+  /**
    * Procesa el payload entrante de un webhook de WhatsApp Cloud API
    * y responde al usuario utilizando el AgentOrchestratorService del bot asignado.
    * @param {Object} payload - Body de la petición del webhook de Meta

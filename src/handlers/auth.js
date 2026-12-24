@@ -1,5 +1,6 @@
 const CognitoService = require('../services/CognitoService');
 const UserService = require('../services/UserService');
+const { PLANS, resolveUserPlan } = require('../config/plans');
 
 const cognitoService = new CognitoService();
 const userService = new UserService();
@@ -38,11 +39,16 @@ const signup = async (req, res) => {
       'custom:role': 'user'
     });
 
-    // Crear usuario en DynamoDB
+    // Crear usuario en DynamoDB con plan Free por defecto (1 bot sin IA y sin WhatsApp)
     const user = await userService.createUser({
       userId: cognitoResult.userSub,
       email,
       role: 'user', // Por defecto todos son users
+      plan: PLANS.free.id,
+      planLimits: {
+        maxBots: PLANS.free.maxBots,
+        maxPipelines: PLANS.free.maxPipelines
+      },
       metadata: { name }
     });
 
@@ -117,7 +123,12 @@ const login = async (req, res) => {
       dbUser = await userService.createUser({
         userId: userInfo.sub,
         email: userInfo.email,
-        role: defaultRole
+        role: defaultRole,
+        plan: PLANS.free.id,
+        planLimits: {
+          maxBots: PLANS.free.maxBots,
+          maxPipelines: PLANS.free.maxPipelines
+        }
       });
     }
 
@@ -205,6 +216,17 @@ const me = async (req, res) => {
 
     const user = await userService.getUserById(userId);
 
+    const resolvedPlan = user.role === 'admin'
+      ? {
+          plan: 'enterprise',
+          planName: 'Administrador',
+          aiEnabled: true,
+          allowedCapabilities: ['*'],
+          allowedTemplates: ['services', 'barbershop', 'ecommerce'],
+          planLimits: { maxBots: 999, maxPipelines: 999 }
+        }
+      : resolveUserPlan(user);
+
     // Calcular módulos dinámicos autorizados según rol y asignación empresarial
     const ClientRepository = require('../repositories/ClientRepository');
     let authorizedModules = [];
@@ -241,12 +263,12 @@ const me = async (req, res) => {
         }
       });
 
-      // Si el usuario tiene acceso al panel por plan de bots/pipelines sin registro en Clients
-      if (modulesSet.size === 0 && (user.hasEnterpriseAccess || (user.planLimits && user.planLimits.maxBots > 0))) {
+      // Todo usuario con cuota de bots (incluyendo plan Free) accede a Bots y Leads
+      if (modulesSet.size === 0 && (user.hasEnterpriseAccess || resolvedPlan.planLimits.maxBots > 0)) {
         modulesSet.add('bots');
         modulesSet.add('leads');
       }
-      if (user.planLimits && Number(user.planLimits.maxPipelines) > 0) {
+      if (resolvedPlan.planLimits.maxPipelines > 0) {
         modulesSet.add('pipelines');
       }
 
@@ -264,6 +286,12 @@ const me = async (req, res) => {
     res.json({
       user: {
         ...user,
+        plan: resolvedPlan.plan,
+        planName: resolvedPlan.planName,
+        aiEnabled: resolvedPlan.aiEnabled,
+        allowedCapabilities: resolvedPlan.allowedCapabilities,
+        allowedTemplates: resolvedPlan.allowedTemplates,
+        planLimits: resolvedPlan.planLimits,
         authorizedModules,
         tokenInfo: {
           userId: req.user.userId,

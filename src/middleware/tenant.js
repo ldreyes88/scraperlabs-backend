@@ -1,12 +1,13 @@
 // src/middleware/tenant.js
 const ClientRepository = require('../repositories/ClientRepository');
 const UserRepository = require('../repositories/UserRepository');
+const { resolveUserPlan, PLANS } = require('../config/plans');
 
 const userRepo = new UserRepository();
 
 const DEFAULT_PLAN_LIMITS = {
-  maxBots: 3,
-  maxPipelines: 3
+  maxBots: PLANS.free.maxBots,
+  maxPipelines: PLANS.free.maxPipelines
 };
 
 const buildPersonalWorkspaceId = (user) => {
@@ -21,7 +22,7 @@ const buildPersonalWorkspaceId = (user) => {
 
 /**
  * Middleware para resolver el contexto multi-tenant del usuario autenticado.
- * - Si es admin: req.tenant = { isAdmin: true, clientIds: [], planLimits: { maxBots: Infinity, maxPipelines: Infinity } }
+ * - Si es admin: req.tenant = { isAdmin: true, clientIds: [], plan: 'enterprise', planLimits: { maxBots: Infinity, maxPipelines: Infinity }, ... }
  * - Si es usuario empresarial: req.tenant = { isAdmin: false, isEnterprise: true, clientIds: ['lubricantes-caribe', ...], defaultClientId: ... }
  * - Si es usuario individual (self-service): recibe automáticamente su workspace personal `user_<userId>`
  */
@@ -31,7 +32,18 @@ const resolveTenant = async (req, res, next) => {
 
     // Si no hay usuario autenticado (endpoints públicos), continuar
     if (!user) {
-      req.tenant = { isAdmin: false, clientIds: [], isEnterprise: false, defaultClientId: null, planLimits: DEFAULT_PLAN_LIMITS };
+      req.tenant = {
+        isAdmin: false,
+        clientIds: [],
+        isEnterprise: false,
+        defaultClientId: null,
+        plan: PLANS.free.id,
+        planName: PLANS.free.name,
+        aiEnabled: PLANS.free.aiEnabled,
+        allowedCapabilities: [...PLANS.free.allowedCapabilities],
+        allowedTemplates: [...PLANS.free.allowedTemplates],
+        planLimits: DEFAULT_PLAN_LIMITS
+      };
       return next();
     }
 
@@ -48,6 +60,11 @@ const resolveTenant = async (req, res, next) => {
         defaultClientId: 'scraperlab',
         userId,
         email,
+        plan: 'enterprise',
+        planName: 'Administrador',
+        aiEnabled: true,
+        allowedCapabilities: ['*'],
+        allowedTemplates: ['services', 'barbershop', 'ecommerce'],
         planLimits: { maxBots: Infinity, maxPipelines: Infinity }
       };
       return next();
@@ -82,10 +99,7 @@ const resolveTenant = async (req, res, next) => {
       clientIds = [buildPersonalWorkspaceId(dbUser || user)];
     }
 
-    const planLimits = {
-      maxBots: Number(dbUser?.planLimits?.maxBots) || DEFAULT_PLAN_LIMITS.maxBots,
-      maxPipelines: Number(dbUser?.planLimits?.maxPipelines) || DEFAULT_PLAN_LIMITS.maxPipelines
-    };
+    const resolvedPlan = resolveUserPlan(dbUser);
 
     req.tenant = {
       isAdmin: false,
@@ -95,7 +109,12 @@ const resolveTenant = async (req, res, next) => {
       defaultClientId: clientIds[0],
       userId: dbUser?.userId || userId,
       email: dbUser?.email || email,
-      planLimits
+      plan: resolvedPlan.plan,
+      planName: resolvedPlan.planName,
+      aiEnabled: resolvedPlan.aiEnabled,
+      allowedCapabilities: resolvedPlan.allowedCapabilities,
+      allowedTemplates: resolvedPlan.allowedTemplates,
+      planLimits: resolvedPlan.planLimits
     };
 
     next();
@@ -110,6 +129,11 @@ const resolveTenant = async (req, res, next) => {
       defaultClientId: fallbackWorkspace,
       userId: req.user?.userId || null,
       email: req.user?.email || null,
+      plan: PLANS.free.id,
+      planName: PLANS.free.name,
+      aiEnabled: PLANS.free.aiEnabled,
+      allowedCapabilities: [...PLANS.free.allowedCapabilities],
+      allowedTemplates: [...PLANS.free.allowedTemplates],
       planLimits: DEFAULT_PLAN_LIMITS
     };
     next();

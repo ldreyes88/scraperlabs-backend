@@ -83,6 +83,12 @@ provider:
     WHATSAPP_ACCESS_TOKEN: ${env:WHATSAPP_ACCESS_TOKEN, ''}
     WHATSAPP_VERIFY_TOKEN: ${env:WHATSAPP_VERIFY_TOKEN, 'scraperlabs_whatsapp_verify_token'}
     WHATSAPP_DEFAULT_RECIPIENT: ${env:WHATSAPP_DEFAULT_RECIPIENT, ''}
+    META_APP_ID: ${env:META_APP_ID, '2146299552648895'}
+
+    # Media S3 compartida (media.influenty.com/scraperlabs/bots/...)
+    S3_MEDIA_BUCKET: ${env:S3_MEDIA_BUCKET, 'influenty-media'}
+    S3_MEDIA_REGION: ${env:S3_MEDIA_REGION, 'us-east-1'}
+    S3_MEDIA_PUBLIC_BASE_URL: ${env:S3_MEDIA_PUBLIC_BASE_URL, 'https://media.influenty.com'}
 
     # Email Hub Multi-Marca (AWS SES v2 / Resend)
     DEFAULT_EMAIL_PROVIDER: ${env:DEFAULT_EMAIL_PROVIDER, 'ses'}
@@ -164,6 +170,13 @@ provider:
     Resource:
       - arn:aws:bedrock:*::foundation-model/*
       - arn:aws:bedrock:*:*:inference-profile/*
+  - Effect: Allow
+    Action:
+      - s3:PutObject
+      - s3:GetObject
+      - s3:DeleteObject
+    Resource:
+      - arn:aws:s3:::${self:provider.environment.S3_MEDIA_BUCKET}/scraperlabs/*
 
 functions:
   api:

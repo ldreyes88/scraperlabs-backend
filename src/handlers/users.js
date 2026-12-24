@@ -1,6 +1,7 @@
 const UserService = require('../services/UserService');
 const CognitoService = require('../services/CognitoService');
 const ClientService = require('../services/ClientService');
+const { getPlanConfig, normalizePlanId } = require('../config/plans');
 
 const userService = new UserService();
 const cognitoService = new CognitoService();
@@ -96,7 +97,7 @@ const getUser = async (req, res) => {
  */
 const createUser = async (req, res) => {
   try {
-    const { email, password, role, hasEnterpriseAccess, name, metadata, clientIds, planLimits } = req.body;
+    const { email, password, role, hasEnterpriseAccess, name, metadata, clientIds, plan, planLimits } = req.body;
 
     // Validaciones
     if (!email || !password) {
@@ -129,21 +130,27 @@ const createUser = async (req, res) => {
       'custom:role': userRole
     });
 
+    const resolvedPlanConfig = getPlanConfig(plan || (enterpriseEnabled ? 'pro' : 'free'));
+    const resolvedPlanLimits = {
+      maxBots:
+        planLimits && planLimits.maxBots !== undefined && !Number.isNaN(Number(planLimits.maxBots))
+          ? Math.max(0, Number(planLimits.maxBots))
+          : resolvedPlanConfig.maxBots,
+      maxPipelines:
+        planLimits && planLimits.maxPipelines !== undefined && !Number.isNaN(Number(planLimits.maxPipelines))
+          ? Math.max(0, Number(planLimits.maxPipelines))
+          : resolvedPlanConfig.maxPipelines
+    };
+
     // Crear en DynamoDB
     let user = await userService.createUser({
       userId: cognitoResult.userSub,
       email,
       role: userRole,
       hasEnterpriseAccess: enterpriseEnabled,
-      metadata: mergedMetadata,
-      ...(planLimits && typeof planLimits === 'object'
-        ? {
-            planLimits: {
-              maxBots: Math.max(1, Number(planLimits.maxBots) || 3),
-              maxPipelines: Math.max(1, Number(planLimits.maxPipelines) || 3)
-            }
-          }
-        : {})
+      plan: resolvedPlanConfig.id,
+      planLimits: resolvedPlanLimits,
+      metadata: mergedMetadata
     });
 
     // Asociar a empresas si fueron seleccionadas
@@ -219,6 +226,39 @@ const updateUser = async (req, res) => {
     if (updates.hasEnterpriseAccess !== undefined) {
       updates.hasEnterpriseAccess =
         updates.hasEnterpriseAccess === true || updates.hasEnterpriseAccess === 'true';
+    }
+
+    // Normalizar plan y planLimits
+    if (updates.plan !== undefined) {
+      const validPlan = normalizePlanId(updates.plan);
+      if (!validPlan) {
+        return res.status(400).json({
+          error: 'ValidationError',
+          message: 'Plan inválido. Planes válidos: free, basic_flows, starter, pro, enterprise'
+        });
+      }
+      updates.plan = validPlan;
+      if (!updates.planLimits) {
+        const cfg = getPlanConfig(validPlan);
+        updates.planLimits = {
+          maxBots: cfg.maxBots,
+          maxPipelines: cfg.maxPipelines
+        };
+      }
+    }
+
+    if (updates.planLimits && typeof updates.planLimits === 'object') {
+      const baseCfg = getPlanConfig(updates.plan || existingUser.plan || 'free');
+      updates.planLimits = {
+        maxBots:
+          updates.planLimits.maxBots !== undefined && !Number.isNaN(Number(updates.planLimits.maxBots))
+            ? Math.max(0, Number(updates.planLimits.maxBots))
+            : baseCfg.maxBots,
+        maxPipelines:
+          updates.planLimits.maxPipelines !== undefined && !Number.isNaN(Number(updates.planLimits.maxPipelines))
+            ? Math.max(0, Number(updates.planLimits.maxPipelines))
+            : baseCfg.maxPipelines
+      };
     }
 
     // Validar isActive

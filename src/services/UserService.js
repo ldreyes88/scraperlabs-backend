@@ -45,6 +45,10 @@ class UserService {
       email: userData.email,
       role: userData.role || 'user',
       hasEnterpriseAccess: userData.hasEnterpriseAccess === true,
+      plan: userData.plan || 'free',
+      ...(userData.planLimits && typeof userData.planLimits === 'object'
+        ? { planLimits: userData.planLimits }
+        : {}),
       metadata: userData.metadata || {}
     });
 
