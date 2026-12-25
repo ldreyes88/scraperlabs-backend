@@ -535,6 +535,28 @@ class AgentOrchestratorService {
             { id: 'scrapy_quote', title: 'Cotizar proyecto', value: 'Quiero cotizar un proyecto' }
           ]
         };
+      } else if (
+        triageResult.intent === 'GREETING' &&
+        Array.isArray(bot.capabilities) &&
+        bot.capabilities.includes('catalog')
+      ) {
+        const firstName = userContact?.name ? ` ${userContact.name.split(' ')[0]}` : '';
+        const isRestaurant = Boolean(bot.commerceConfig?.restaurantMode);
+        reply =
+          bot.branding?.welcomeMessage ||
+          `¡Hola${firstName}! Bienvenido a *${bot.name}* 👋\n\nPuedo mostrarte nuestro ${isRestaurant ? 'menú' : 'catálogo'} con precios actualizados y ayudarte a hacer tu pedido por aquí.\n\n¿Qué te gustaría ver hoy?`;
+        interactiveOptions = {
+          type: 'buttons',
+          buttonLabel: 'Opciones',
+          items: [
+            {
+              id: 'cat_view',
+              title: isRestaurant ? '📋 Ver menú y precios' : '📋 Ver catálogo',
+              value: 'Quiero ver el catálogo y precios'
+            },
+            { id: 'cat_order', title: '🛒 Hacer un pedido', value: 'Quiero hacer un pedido' }
+          ]
+        };
       } else {
         reply = await this.generateKnowledgeResponse(message, conversationHistory, bot, knowledgeContext, channel);
       }
@@ -972,12 +994,15 @@ Devuelve exclusivamente este JSON:
     }
 
     if (channel === 'whatsapp') {
-      basePrompt += `\n\nFORMATO WHATSAPP: El usuario ya está escribiendo por WhatsApp. Responde de forma natural, clara y concisa (usa *asterisco simple* para negritas, nunca **doble**). Si muestra interés en cotizar, pídele sus datos (nombre, empresa/proyecto, sitio web objetivo y correo) para que nuestro equipo le prepare una propuesta.`;
+      basePrompt +=
+        bot.botId === 'scrapy'
+          ? `\n\nFORMATO WHATSAPP: El usuario ya está escribiendo por WhatsApp. Responde de forma natural, clara y concisa (usa *asterisco simple* para negritas, nunca **doble**). Si muestra interés en cotizar, pídele sus datos (nombre, empresa/proyecto, sitio web objetivo y correo) para que nuestro equipo le prepare una propuesta.`
+          : `\n\nFORMATO WHATSAPP: El usuario ya está escribiendo por WhatsApp. Responde de forma natural, amable y concisa como asistente de *${bot.name || 'la tienda'}* (usa *asterisco simple* para negritas, nunca **doble**).`;
     }
 
     basePrompt += `\n\nREGLA ESTRICTA DE ESCALACIÓN HUMANA (OBLIGATORIA):
-- NUNCA ofrezcas, menciones ni compartas enlaces de WhatsApp (wa.me), números de teléfono de asesores ni sugieras "hablar con nuestros ingenieros" o "escribirnos por WhatsApp" en respuestas informativas o de cotización.
-- Atiende la consulta directamente aquí y, si aplica, invita al usuario a contarte qué proyecto o sitio web desea cotizar en este mismo chat.`;
+- NUNCA ofrezcas, menciones ni compartas enlaces de WhatsApp (wa.me), números de teléfono de asesores ni sugieras "hablar con nuestros ingenieros" o "escribirnos por WhatsApp" en respuestas informativas.
+- Atiende la consulta directamente aquí en este mismo chat.`;
 
     // Inyección de seguridad de último nivel si hideArchitecture o restrictOffTopic están activos
     if (!basePrompt.includes('REGLAS ESTRICTAS DE SEGURIDAD')) {
