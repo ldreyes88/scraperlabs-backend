@@ -125,19 +125,38 @@ exports.sendMessage = async (req, res, next) => {
 
 /**
  * GET /api/whatsapp/waba/numbers
- * Lista los números disponibles en la WABA de Meta (solo admin para la WABA global).
+ * Lista los números disponibles en la WABA de Meta.
+ * Si se envía `botId`, usa el WABA ID y Access Token propios del bot (con fallback a globales para admin).
  */
 exports.listWabaNumbers = async (req, res, next) => {
   try {
-    const { wabaId } = req.query || {};
-    if (!req.tenant?.isAdmin && !wabaId) {
+    const { wabaId, botId } = req.query || {};
+    let bot = null;
+
+    if (botId) {
+      bot = await ensureBotWhatsAppPermission(req, botId);
+    } else if (!req.tenant?.isAdmin && !wabaId) {
       return res.status(403).json({
         success: false,
         message: 'Solo administradores pueden consultar el inventario global de la WABA.'
       });
     }
 
-    const result = await WhatsAppService.listWabaPhoneNumbers({ wabaId });
+    const botWa = bot?.channels?.whatsapp || {};
+    const resolvedWabaId = String(wabaId || botWa.wabaId || '').trim();
+    const resolvedToken = String(botWa.accessToken || '').trim();
+
+    if (!req.tenant?.isAdmin && !resolvedWabaId && !resolvedToken) {
+      return res.status(403).json({
+        success: false,
+        message: 'Este bot aún no tiene una WABA propia configurada.'
+      });
+    }
+
+    const result = await WhatsAppService.listWabaPhoneNumbers({
+      wabaId: resolvedWabaId,
+      accessToken: resolvedToken
+    });
     if (!result.success) {
       return res.status(result.status || 400).json({
         success: false,
@@ -151,6 +170,9 @@ exports.listWabaNumbers = async (req, res, next) => {
       data: result.data
     });
   } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
+    }
     next(error);
   }
 };
