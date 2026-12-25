@@ -500,10 +500,16 @@ class WhatsAppService {
     const resolvedToken = String(accessToken || process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
     const resolvedVersion = String(apiVersion || process.env.WHATSAPP_API_VERSION || 'v21.0').trim();
 
-    if (!resolvedWabaId || !resolvedToken) {
+    if (!resolvedWabaId) {
       return {
         success: false,
-        error: 'Falta WHATSAPP_BUSINESS_ACCOUNT_ID (WABA ID) o WHATSAPP_ACCESS_TOKEN configurado.'
+        error: 'Falta WHATSAPP_BUSINESS_ACCOUNT_ID (WABA ID). Configura el secreto en AWS/GitHub Actions o ingrésalo en Opciones avanzadas.'
+      };
+    }
+    if (!resolvedToken) {
+      return {
+        success: false,
+        error: 'Falta WHATSAPP_ACCESS_TOKEN de Meta. Configura el token global o ingresa uno propio en Opciones avanzadas.'
       };
     }
 
@@ -553,10 +559,16 @@ class WhatsAppService {
     const cleanLocal = String(phoneNumber || '').replace(/\D/g, '');
     const cleanName = String(verifiedName || bot?.name || '').trim();
 
-    if (!resolvedWabaId || !resolvedToken) {
+    if (!resolvedWabaId) {
       return {
         success: false,
-        error: 'Falta WHATSAPP_BUSINESS_ACCOUNT_ID (WABA ID) o Access Token de Meta.'
+        error: 'Falta WHATSAPP_BUSINESS_ACCOUNT_ID (WABA ID). Configura el secreto en AWS/GitHub Actions o ingrésalo en Opciones avanzadas.'
+      };
+    }
+    if (!resolvedToken) {
+      return {
+        success: false,
+        error: 'Falta WHATSAPP_ACCESS_TOKEN de Meta. Configura el token global o ingresa uno propio en Opciones avanzadas.'
       };
     }
     if (!cleanCc || !cleanLocal || cleanLocal.length < 7) {

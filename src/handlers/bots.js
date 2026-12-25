@@ -398,6 +398,21 @@ exports.updateBot = async (req, res, next) => {
       if (!nextWa.verifyToken && prevWa.verifyToken) {
         nextWa.verifyToken = prevWa.verifyToken;
       }
+      if (!nextWa.wabaId && prevWa.wabaId) {
+        nextWa.wabaId = prevWa.wabaId;
+      }
+      if (!nextWa.verifiedName && prevWa.verifiedName) {
+        nextWa.verifiedName = prevWa.verifiedName;
+      }
+      if (!nextWa.provisioningStatus && prevWa.provisioningStatus) {
+        nextWa.provisioningStatus = prevWa.provisioningStatus;
+      }
+      if (!nextWa.businessProfile && prevWa.businessProfile) {
+        nextWa.businessProfile = prevWa.businessProfile;
+      }
+      if (!nextWa.connectionMode && prevWa.connectionMode) {
+        nextWa.connectionMode = prevWa.connectionMode;
+      }
       if (!nextWa.leadNotificationNumber && prevWa.leadNotificationNumber) {
         nextWa.leadNotificationNumber = prevWa.leadNotificationNumber;
       }
