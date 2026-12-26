@@ -511,6 +511,44 @@ class ProcessRepository {
     }
   }
 
+  static async findRecentPipelineCacheHit(pipelineId, cacheKey, ttlMs, { allowRunning = false } = {}) {
+    if (!pipelineId || !cacheKey || !ttlMs || ttlMs <= 0) return null;
+    try {
+      const sinceIso = nowColombiaISO(new Date(Date.now() - Number(ttlMs)));
+      const result = await dynamoDB.send(
+        new QueryCommand({
+          TableName: TABLES.PROCESS,
+          IndexName: 'processType-timestamp-index',
+          KeyConditionExpression: 'processType = :pt AND #ts >= :since',
+          ExpressionAttributeNames: {
+            '#ts': 'timestamp',
+            '#status': 'status'
+          },
+          ExpressionAttributeValues: {
+            ':pt': 'pipeline',
+            ':since': sinceIso
+          },
+          ProjectionExpression: 'logId, processId, pipelineId, cacheKey, #status, #ts',
+          ScanIndexForward: false,
+          Limit: 30
+        })
+      );
+
+      const items = result.Items || [];
+      const match = items.find(item => {
+        if (item.pipelineId !== pipelineId || item.cacheKey !== cacheKey) return false;
+        if (item.status === 'completed') return true;
+        if (allowRunning && (item.status === 'running' || item.status === 'pending')) return true;
+        return false;
+      });
+
+      return match ? (match.processId || match.logId) : null;
+    } catch (error) {
+      console.warn('[ProcessRepository] findRecentPipelineCacheHit falló (continuando sin dedup GSI):', error.message);
+      return null;
+    }
+  }
+
   static async findLastByPipeline(pipelineId, input, limit = 5) {
     try {
       // Usar Scan con filtros para encontrar ejecuciones anteriores del mismo pipeline

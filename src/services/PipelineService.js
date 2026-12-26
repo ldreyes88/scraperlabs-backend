@@ -67,13 +67,26 @@ class PipelineService {
         return existingInFlight;
       }
 
+      const ddbCachedProcessId = await ProcessRepository.findRecentPipelineCacheHit(
+        pipelineId,
+        cacheKey,
+        cacheTtlMs,
+        { allowRunning: !isSync }
+      );
+      if (ddbCachedProcessId) {
+        console.log(`[PipelineService] ⚡ Cache HIT DynamoDB (cross-Lambda) para ${pipelineId} ("${inputData?.query || inputData?.name || ''}") -> processId: ${ddbCachedProcessId}`);
+        setBoundedCache(liveHunterProcessCache, cacheKey, { processId: ddbCachedProcessId }, cacheTtlMs);
+        return ddbCachedProcessId;
+      }
+
       const runPromise = (async () => {
         const processId = await this._startUncached(pipelineId, inputData, {
           isSync,
           trigger,
           userId,
           userEmail,
-          clientId
+          clientId,
+          cacheKey
         });
         setBoundedCache(liveHunterProcessCache, cacheKey, { processId }, cacheTtlMs);
         return processId;
@@ -102,7 +115,8 @@ class PipelineService {
       trigger = 'manual',
       userId = null,
       userEmail = null,
-      clientId = null
+      clientId = null,
+      cacheKey = null
     } = options;
 
     const processRecord = await ProcessRepository.create({
@@ -114,7 +128,8 @@ class PipelineService {
       status: 'pending',
       input: inputData,
       trigger,
-      steps: []
+      steps: [],
+      ...(cacheKey ? { cacheKey } : {})
     });
 
     const processId = processRecord.processId;
