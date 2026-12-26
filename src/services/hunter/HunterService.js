@@ -65,7 +65,7 @@ async function fetchVtexCandidates(marketCfg, searchTerms, query, limit) {
     }));
   } catch (err) {
     console.warn(`[Hunter] Error en conector directo VTEX de ${marketCfg.name}:`, err.message);
-    return [];
+    throw err;
   }
 }
 
@@ -74,7 +74,7 @@ async function fetchAlgoliaCandidates(marketCfg, searchTerms, query, limit) {
     const { appId, apiKey, indexName, host } = marketCfg.connectorConfig || {};
     if (!appId || !apiKey || !indexName) {
       console.warn(`[Hunter] Configuración Algolia incompleta para ${marketCfg.domainId}`);
-      return [];
+      throw new Error(`Configuración Algolia incompleta para ${marketCfg.domainId}`);
     }
 
     const algoliaUrl = `https://${appId}-dsn.algolia.net/1/indexes/${indexName}/query`;
@@ -88,7 +88,9 @@ async function fetchAlgoliaCandidates(marketCfg, searchTerms, query, limit) {
       body: JSON.stringify({ query: searchTerms, hitsPerPage: limit })
     });
 
-    if (!res.ok) return [];
+    if (!res.ok) {
+      throw new Error(`Algolia HTTP ${res.status}`);
+    }
     const data = await res.json();
     if (!Array.isArray(data.hits) || !data.hits.length) return [];
 
@@ -124,7 +126,7 @@ async function fetchAlgoliaCandidates(marketCfg, searchTerms, query, limit) {
     });
   } catch (err) {
     console.warn(`[Hunter] Error en conector directo Algolia de ${marketCfg.name}:`, err.message);
-    return [];
+    throw err;
   }
 }
 
@@ -142,7 +144,9 @@ async function fetchHomecenterCandidates(marketCfg, searchTerms, query, limit) {
         Accept: 'application/json'
       }
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      throw new Error(`Homecenter HTTP ${res.status}`);
+    }
     const json = await res.json();
     const results = json?.data?.results || [];
     if (!Array.isArray(results) || !results.length) return [];
@@ -194,7 +198,7 @@ async function fetchHomecenterCandidates(marketCfg, searchTerms, query, limit) {
     }).filter((c) => c.currentPrice > 0);
   } catch (err) {
     console.warn(`[Hunter] Error en conector directo de ${marketCfg.name}:`, err.message);
-    return [];
+    throw err;
   }
 }
 
@@ -234,7 +238,7 @@ async function fetchScraperCandidates(marketCfg, searchTerms, query, limit) {
     });
   } catch (err) {
     console.warn(`[Hunter] Error buscando en ${marketCfg.name}:`, err.message);
-    return [];
+    throw err;
   }
 }
 
@@ -333,6 +337,12 @@ class HunterService {
       if (cachedHunter?.data) {
         console.log(`[Hunter] ⚡ Cache HIT para "${searchTerms}" (${targetMarkets.join(', ')})`);
         const cloned = { ...cachedHunter.data, fromCache: true };
+        if (Array.isArray(cachedHunter.storeDetails) && cachedHunter.storeDetails.length > 0) {
+          state._lastNodeDetails = {
+            ...(state._lastNodeDetails || {}),
+            [node.id]: cachedHunter.storeDetails.map(sd => ({ ...sd, fromCache: true, responseTime: 0 }))
+          };
+        }
         state.output = cloned;
         return cloned;
       }
@@ -340,8 +350,15 @@ class HunterService {
       const inFlightHunter = hunterResultInFlight.get(hunterCacheKey);
       if (inFlightHunter) {
         console.log(`[Hunter] ⏳ Dedup in-flight para "${searchTerms}" (${targetMarkets.join(', ')})`);
-        const sharedResult = await inFlightHunter;
-        const cloned = { ...sharedResult, fromCache: true };
+        const sharedBundle = await inFlightHunter;
+        const sharedData = sharedBundle?.data || sharedBundle;
+        const cloned = { ...sharedData, fromCache: true };
+        if (Array.isArray(sharedBundle?.storeDetails) && sharedBundle.storeDetails.length > 0) {
+          state._lastNodeDetails = {
+            ...(state._lastNodeDetails || {}),
+            [node.id]: sharedBundle.storeDetails.map(sd => ({ ...sd, fromCache: true }))
+          };
+        }
         state.output = cloned;
         return cloned;
       }
@@ -361,19 +378,72 @@ class HunterService {
         variantType: Array.isArray(state.input?.variantType) ? state.input.variantType : []
       };
 
+      const storeDetails = [];
+
       const promises = targetMarkets.map(async (marketKey) => {
+        const marketStart = Date.now();
         const marketCfg = await resolveMarketplace(marketKey);
-        if (!marketCfg) return null;
+        if (!marketCfg) {
+          storeDetails.push({
+            storeKey: marketKey,
+            domainId: marketKey,
+            marketplace: marketKey,
+            connector: 'unknown',
+            url: null,
+            query: searchTerms,
+            success: false,
+            responseTime: Date.now() - marketStart,
+            candidatesCount: 0,
+            matchedCount: 0,
+            minPrice: null,
+            topTitle: null,
+            error: 'Marketplace no configurado'
+          });
+          return null;
+        }
 
         const key = marketCfg.hunterKey;
         const connectorType = marketCfg.connector || 'scraper';
         const fetcher = CONNECTOR_FETCHERS[connectorType] || fetchScraperCandidates;
         const limitForStore = (connectorType === 'vtex' || connectorType === 'algolia') ? effectiveLimit : limitPerMarket;
+        const searchUrl = typeof marketCfg.searchUrl === 'function' ? marketCfg.searchUrl(searchTerms) : null;
 
         console.log(`[Hunter] Ejecutando búsqueda live para ${key} [${connectorType}/${marketCfg.source}] con término "${searchTerms}"...`);
-        const candidates = await fetcher(marketCfg, searchTerms, query, limitForStore);
+        let candidates = [];
+        let fetchError = null;
+        try {
+          candidates = await fetcher(marketCfg, searchTerms, query, limitForStore);
+        } catch (err) {
+          fetchError = err?.message || 'Error consultando marketplace';
+          candidates = [];
+        }
 
-        if (!candidates.length) return null;
+        const recordStoreDetail = (matchedList) => {
+          const validPrices = (matchedList || [])
+            .map(m => Number(m.currentPrice || 0))
+            .filter(p => Number.isFinite(p) && p > 0);
+          const minPrice = validPrices.length > 0 ? Math.min(...validPrices) : null;
+          storeDetails.push({
+            storeKey: key,
+            domainId: marketCfg.domainId,
+            marketplace: marketCfg.name,
+            connector: connectorType,
+            url: searchUrl,
+            query: searchTerms,
+            success: !fetchError,
+            responseTime: Date.now() - marketStart,
+            candidatesCount: candidates.length,
+            matchedCount: Array.isArray(matchedList) ? matchedList.length : 0,
+            minPrice,
+            topTitle: (matchedList && matchedList[0]?.name) || candidates[0]?.name || null,
+            ...(fetchError ? { error: fetchError } : {})
+          });
+        };
+
+        if (!candidates.length) {
+          recordStoreDetail([]);
+          return null;
+        }
 
         if (isDiscoveryMode) {
           // En modo discovery (hunter_first), aplicamos el filtro central de HomologyMatcher
@@ -390,6 +460,7 @@ class HunterService {
               return true;
             })
             .map(c => ({ ...c, success: true, storeKey: key, scrapedTitle: c.name }));
+          recordStoreDetail(validItems);
           return validItems.length > 0 ? validItems : null;
         }
 
@@ -399,6 +470,7 @@ class HunterService {
           const validItems = candidates
             .filter(c => Number(c.currentPrice) > 0)
             .map(c => ({ ...c, success: true, storeKey: key, scrapedTitle: c.name }));
+          recordStoreDetail(validItems);
           return validItems.length > 0 ? validItems : null;
         }
 
@@ -420,6 +492,7 @@ class HunterService {
 
         if (!bestCandidate) {
           console.log(`[Hunter] ⚠️ No se encontró producto homólogo válido en ${key} (Candidatos evaluados: ${candidates.length})`);
+          recordStoreDetail([]);
           return null;
         }
 
@@ -427,6 +500,7 @@ class HunterService {
         bestCandidate.success = true;
         bestCandidate.storeKey = key;
         bestCandidate.scrapedTitle = bestCandidate.name;
+        recordStoreDetail([bestCandidate]);
         return bestCandidate;
       });
 
@@ -504,7 +578,7 @@ class HunterService {
 
       const classification = classifyDeterministic(query, marketplacesFound);
 
-      return {
+      const data = {
         success: true,
         foundCount: marketplacesFound.length,
         query,
@@ -522,10 +596,13 @@ class HunterService {
         discoveryItems,
         discoverySummary
       };
+
+      return { data, storeDetails };
     };
 
     if (!hunterCacheKey) {
-      const outputResult = await executeHunterWork();
+      const { data: outputResult, storeDetails } = await executeHunterWork();
+      state._lastNodeDetails = { ...(state._lastNodeDetails || {}), [node.id]: storeDetails };
       state.output = outputResult;
       return outputResult;
     }
@@ -533,8 +610,9 @@ class HunterService {
     const workPromise = executeHunterWork();
     hunterResultInFlight.set(hunterCacheKey, workPromise);
     try {
-      const outputResult = await workPromise;
-      setBoundedCache(hunterResultCache, hunterCacheKey, { data: outputResult }, nodeCacheTtlMs);
+      const { data: outputResult, storeDetails } = await workPromise;
+      setBoundedCache(hunterResultCache, hunterCacheKey, { data: outputResult, storeDetails }, nodeCacheTtlMs);
+      state._lastNodeDetails = { ...(state._lastNodeDetails || {}), [node.id]: storeDetails };
       state.output = outputResult;
       return outputResult;
     } finally {

@@ -9,11 +9,13 @@ class ProcessDetailRepository {
    */
   static async create(detailData) {
     try {
+      const ttlDays = Number(detailData.ttlDays || 90);
+      const { ttlDays: _ignoredTtlDays, ...rest } = detailData;
       const item = {
         detailId: uuidv4(),
-        ...detailData,
-        timestamp: detailData.timestamp || nowColombiaISO(),
-        ttl: Math.floor(Date.now() / 1000) + (90 * 24 * 60 * 60) // 90 días
+        ...rest,
+        timestamp: rest.timestamp || nowColombiaISO(),
+        ttl: rest.ttl || (Math.floor(Date.now() / 1000) + (ttlDays * 24 * 60 * 60))
       };
 
       await dynamoDB.send(
@@ -41,19 +43,24 @@ class ProcessDetailRepository {
 
       const results = [];
       const timestamp = nowColombiaISO();
-      const ttl = Math.floor(Date.now() / 1000) + (90 * 24 * 60 * 60);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const defaultTtl = nowSec + (90 * 24 * 60 * 60);
 
       // DynamoDB BatchWrite solo permite 25 items por batch
       const batchSize = 25;
       for (let i = 0; i < detailsArray.length; i += batchSize) {
         const batch = detailsArray.slice(i, i + batchSize);
         
-        const items = batch.map(detail => ({
-          detailId: uuidv4(),
-          ...detail,
-          timestamp: detail.timestamp || timestamp,
-          ttl: detail.ttl || ttl
-        }));
+        const items = batch.map(detail => {
+          const { ttlDays, ...rest } = detail;
+          const computedTtl = rest.ttl || (ttlDays ? nowSec + (Number(ttlDays) * 24 * 60 * 60) : defaultTtl);
+          return {
+            detailId: uuidv4(),
+            ...rest,
+            timestamp: rest.timestamp || timestamp,
+            ttl: computedTtl
+          };
+        });
 
         const putRequests = items.map(item => ({
           PutRequest: { Item: item }

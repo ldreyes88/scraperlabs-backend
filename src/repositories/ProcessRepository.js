@@ -91,23 +91,46 @@ class ProcessRepository {
     }
   }
 
-  static async updateStatus(processId, status, output = null) {
+  static async updateStatus(processId, status, output = null, extra = {}) {
     try {
-      const updateExp = output 
-        ? 'SET #status = :status, #output = :output' 
-        : 'SET #status = :status';
-      const attrNames = output 
-        ? { '#status': 'status', '#output': 'output' } 
-        : { '#status': 'status' };
-      const attrValues = output 
-        ? { ':status': status, ':output': output } 
-        : { ':status': status };
+      const now = nowColombiaISO();
+      const setParts = ['#status = :status', 'updatedAt = :updatedAt'];
+      const attrNames = { '#status': 'status' };
+      const attrValues = { ':status': status, ':updatedAt': now };
+
+      if (output !== null && output !== undefined) {
+        setParts.push('#output = :output');
+        attrNames['#output'] = 'output';
+        attrValues[':output'] = output;
+      }
+
+      const isTerminal = ['completed', 'failed', 'stopped', 'cancelled'].includes(status);
+      const endTime = extra?.endTime || (isTerminal ? now : null);
+      if (endTime) {
+        setParts.push('endTime = :endTime');
+        attrValues[':endTime'] = endTime;
+      }
+
+      if (extra?.successCount !== undefined) {
+        setParts.push('successCount = :successCount');
+        attrValues[':successCount'] = Number(extra.successCount);
+      }
+
+      if (extra?.failedCount !== undefined) {
+        setParts.push('failedCount = :failedCount');
+        attrValues[':failedCount'] = Number(extra.failedCount);
+      }
+
+      if (extra?.totalUrls !== undefined) {
+        setParts.push('totalUrls = :totalUrls');
+        attrValues[':totalUrls'] = Number(extra.totalUrls);
+      }
 
       await dynamoDB.send(
         new UpdateCommand({
           TableName: TABLES.PROCESS,
           Key: { logId: processId },
-          UpdateExpression: updateExp,
+          UpdateExpression: `SET ${setParts.join(', ')}`,
           ExpressionAttributeNames: attrNames,
           ExpressionAttributeValues: attrValues
         })
@@ -267,14 +290,15 @@ class ProcessRepository {
         // 3. Fallback: Scan ultraligero con ProjectionExpression
         const params = {
           TableName: TABLES.PROCESS,
-          ProjectionExpression: 'logId, processId, processType, pipelineId, domainId, #d, #u, #s, #ts, startTime, endTime, #tr, success, successCount, failedCount, totalUrls, userEmail, userId, clientId, #err',
+          ProjectionExpression: 'logId, processId, processType, pipelineId, domainId, #d, #u, #s, #ts, startTime, endTime, updatedAt, #tr, success, successCount, failedCount, totalUrls, userEmail, userId, clientId, #err, #inp',
           ExpressionAttributeNames: {
             '#d': 'domain',
             '#u': 'url',
             '#s': 'status',
             '#ts': 'timestamp',
             '#tr': 'trigger',
-            '#err': 'error'
+            '#err': 'error',
+            '#inp': 'input'
           }
         };
 

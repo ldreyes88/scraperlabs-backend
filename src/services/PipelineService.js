@@ -167,12 +167,45 @@ class PipelineService {
       startTime: nowColombiaISO()
     };
 
+    const ttlDays = Number(pipeline.ttlDays || (pipelineId === 'live-search-hunter' ? 7 : 90));
+    let detailSuccessCount = 0;
+    let detailFailedCount = 0;
+
     console.log(`Iniciando ejecución de pipeline: ${pipelineId}${processId ? ` (Process: ${processId})` : ''}`);
 
     if (processId) {
       await ProcessRepository.updateStatus(processId, 'running');
     }
 
+    const buildPersistedStep = (step, subDetails = null) => {
+      if (step.type === 'HUNTER_SCRAPING' || step.type === 'LIVE_HUNTER_SEARCH') {
+        const out = step.output || {};
+        return {
+          nodeId: step.nodeId,
+          type: step.type,
+          success: step.success,
+          duration: step.duration,
+          ...(step.error ? { error: step.error } : {}),
+          output: {
+            success: out.success !== false,
+            query: out.query || state.input?.query || state.input?.name || '',
+            foundCount: out.foundCount || 0,
+            totalMarketsFound: out.totalMarketsFound || 0,
+            fromCache: Boolean(out.fromCache),
+            ...(Array.isArray(subDetails)
+              ? {
+                  storesQueried: subDetails.length,
+                  storesSucceeded: subDetails.filter(d => d.success).length,
+                  storesFailed: subDetails.filter(d => !d.success).length
+                }
+              : {})
+          }
+        };
+      }
+      return step;
+    };
+
+    const persistedSteps = [];
     let currentNodeId = pipeline.startNodeId || (pipeline.nodes && pipeline.nodes[0]?.id);
 
     while (currentNodeId) {
@@ -196,23 +229,68 @@ class PipelineService {
           ? nodeResult.some(r => r.success !== false && r.data?.success !== false)
           : nodeResult?.success !== false && nodeResult?.data?.success !== false;
 
-        state.results.push({
+        const stepEntry = {
           nodeId: node.id,
           type: node.type,
           success: isSuccess,
           output: nodeResult,
           duration
-        });
+        };
+        state.results.push(stepEntry);
 
-        if (processId) {
-          await ProcessDetailRepository.create({
-            processId,
-            nodeId: node.id,
-            nodeType: node.type,
-            success: isSuccess,
-            data: nodeResult,
-            responseTime: duration
-          }).catch(e => console.error(`Error guardando detalle del nodo ${node.id}:`, e));
+        const subDetails = state._lastNodeDetails?.[node.id];
+        persistedSteps.push(buildPersistedStep(stepEntry, subDetails));
+
+        if (Array.isArray(subDetails) && subDetails.length > 0) {
+          const storeOk = subDetails.filter(d => d.success).length;
+          const storeFail = subDetails.length - storeOk;
+          detailSuccessCount += storeOk;
+          detailFailedCount += storeFail;
+
+          if (processId) {
+            const batchDetails = subDetails.map(sd => ({
+              processId,
+              nodeId: node.id,
+              nodeType: node.type,
+              detailType: 'marketplace_search',
+              domainId: sd.domainId,
+              url: sd.url || undefined,
+              scraperProvider: sd.connector,
+              scrapeType: 'search',
+              success: sd.success,
+              responseTime: sd.responseTime,
+              ...(sd.error ? { error: sd.error } : {}),
+              data: {
+                storeKey: sd.storeKey,
+                marketplace: sd.marketplace,
+                connector: sd.connector,
+                query: sd.query,
+                candidatesCount: sd.candidatesCount,
+                matchedCount: sd.matchedCount,
+                minPrice: sd.minPrice,
+                topTitle: sd.topTitle,
+                fromCache: Boolean(sd.fromCache)
+              },
+              ttlDays
+            }));
+            await ProcessDetailRepository.createBatch(batchDetails)
+              .catch(e => console.error(`Error guardando detalles por tienda del nodo ${node.id}:`, e));
+          }
+        } else {
+          if (isSuccess) detailSuccessCount += 1;
+          else detailFailedCount += 1;
+
+          if (processId) {
+            await ProcessDetailRepository.create({
+              processId,
+              nodeId: node.id,
+              nodeType: node.type,
+              success: isSuccess,
+              data: nodeResult,
+              responseTime: duration,
+              ttlDays
+            }).catch(e => console.error(`Error guardando detalle del nodo ${node.id}:`, e));
+          }
         }
 
         if (!isSuccess) {
@@ -237,13 +315,16 @@ class PipelineService {
         console.error(`[Pipeline Error] pipeline: ${pipelineId} | process: ${processId} | node: ${node.id} (${node.type}) - Details:`, error.message);
 
         if (!state.results.find(r => r.nodeId === node.id && r.success === false)) {
-          state.results.push({
+          const errStep = {
             nodeId: node.id,
             type: node.type,
             success: false,
             error: error.message,
             duration
-          });
+          };
+          state.results.push(errStep);
+          persistedSteps.push(errStep);
+          detailFailedCount += 1;
 
           if (processId) {
             await ProcessDetailRepository.create({
@@ -252,7 +333,8 @@ class PipelineService {
               nodeType: node.type,
               success: false,
               error: error.message,
-              responseTime: duration
+              responseTime: duration,
+              ttlDays
             }).catch(e => console.error(`Error guardando detalle de error en nodo ${node.id}:`, e));
           }
         }
@@ -261,11 +343,13 @@ class PipelineService {
       }
 
       if (processId) {
-        await ProcessRepository.updateSteps(processId, state.results);
+        await ProcessRepository.updateSteps(processId, persistedSteps);
       }
 
       if (!currentNodeId) break;
     }
+
+    state.endTime = nowColombiaISO();
 
     if (processId) {
       const hasFailedStep = state.results.some(r => !r.success);
@@ -280,10 +364,14 @@ class PipelineService {
         state.results.find(r => r.type === 'HUNTER_SCRAPING' || r.type === 'LIVE_HUNTER_SEARCH')?.output ||
         null;
 
-      await ProcessRepository.updateStatus(processId, finalStatus, finalOutput);
+      await ProcessRepository.updateStatus(processId, finalStatus, finalOutput, {
+        successCount: detailSuccessCount,
+        failedCount: detailFailedCount,
+        totalUrls: detailSuccessCount + detailFailedCount,
+        endTime: state.endTime
+      });
     }
 
-    state.endTime = nowColombiaISO();
     return state;
   }
 
