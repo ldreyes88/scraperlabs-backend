@@ -54,10 +54,10 @@ jobs:
           fetch-depth: 0
           path: target-repo
 
-      - name: Configurar Node.js 22 y Python 3.12
+      - name: Configurar Node.js 24 y Python 3.12
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Configurar Python
         uses: actions/setup-python@v5
