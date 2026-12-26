@@ -7,9 +7,12 @@ class ProcessRepository {
   static async create(logData) {
     try {
       const processId = uuidv4();
-      const ttlDays = Number(
-        logData.ttlDays || (logData.pipelineId === 'live-search-hunter' ? 7 : 90)
+      const rawTtlDays = Number(
+        logData.ttlDays || (logData.pipelineId === 'live-search-hunter' ? 7 : 30)
       );
+      const ttlDays = logData.processType === 'pipeline'
+        ? Math.min(30, rawTtlDays)
+        : rawTtlDays;
       const item = {
         logId: processId,
         processId: processId, // Alias para mejor semántica
@@ -49,7 +52,7 @@ class ProcessRepository {
         userId: processData.userId,
         userEmail: processData.userEmail,
         timestamp: nowColombiaISO(),
-        ttl: Math.floor(Date.now() / 1000) + (90 * 24 * 60 * 60)
+        ttl: Math.floor(Date.now() / 1000) + (30 * 24 * 60 * 60)
       };
 
       await dynamoDB.send(

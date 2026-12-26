@@ -46,6 +46,10 @@ class PipelineService {
     // Política de caché declarativa desde la definición del pipeline en DynamoDB
     const pipelineDef = await PipelineRepository.getById(pipelineId).catch(() => null);
     const cacheCfg = pipelineDef?.cache || null;
+    const pipelineTtlDays = Math.min(
+      30,
+      Number(pipelineDef?.ttlDays || (pipelineId === 'live-search-hunter' ? 7 : 30))
+    );
     const cacheTtlMs = Number(cacheCfg?.ttlMs || HUNTER_CACHE_TTL_MS);
     const shouldCacheProcess =
       Boolean(cacheCfg?.enabled) &&
@@ -86,7 +90,8 @@ class PipelineService {
           userId,
           userEmail,
           clientId,
-          cacheKey
+          cacheKey,
+          ttlDays: pipelineTtlDays
         });
         setBoundedCache(liveHunterProcessCache, cacheKey, { processId }, cacheTtlMs);
         return processId;
@@ -105,7 +110,8 @@ class PipelineService {
       trigger,
       userId,
       userEmail,
-      clientId
+      clientId,
+      ttlDays: pipelineTtlDays
     });
   }
 
@@ -116,7 +122,8 @@ class PipelineService {
       userId = null,
       userEmail = null,
       clientId = null,
-      cacheKey = null
+      cacheKey = null,
+      ttlDays = null
     } = options;
 
     const processRecord = await ProcessRepository.create({
@@ -129,7 +136,8 @@ class PipelineService {
       input: inputData,
       trigger,
       steps: [],
-      ...(cacheKey ? { cacheKey } : {})
+      ...(cacheKey ? { cacheKey } : {}),
+      ...(ttlDays ? { ttlDays } : {})
     });
 
     const processId = processRecord.processId;
@@ -182,7 +190,7 @@ class PipelineService {
       startTime: nowColombiaISO()
     };
 
-    const ttlDays = Number(pipeline.ttlDays || (pipelineId === 'live-search-hunter' ? 7 : 90));
+    const ttlDays = Math.min(30, Number(pipeline.ttlDays || (pipelineId === 'live-search-hunter' ? 7 : 30)));
     let detailSuccessCount = 0;
     let detailFailedCount = 0;
 

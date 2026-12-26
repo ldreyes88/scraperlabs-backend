@@ -54,7 +54,7 @@ Cliente (scraperlab-web / Oferty / Clientes Externos)
      * ScraperLab-Domains: hunterKey, hunterName, searchUrlTemplate y hunterConnector (algolia|vtex|homecenter|scraper).
      * ScraperLab-Pipelines: cache ({ enabled, ttlMs }) y node.config.homology ({ threshold, openSearchThreshold }).
    - Trazabilidad agrupada (`Process` -> `ProcessDetail`) y Deduplicación Cross-Lambda:
-     * Cada búsqueda live (`live-search-hunter` y nodos Hunter) crea 1 `Process` padre (con `successCount`, `failedCount`, `endTime` y `steps` compactos) y persiste 1 `ProcessDetail` liviano por tienda vía `BatchWrite` (`detailType: 'marketplace_search'`, TTL alineado a 7 días para `live-search-hunter`).
+     * Cada búsqueda live (`live-search-hunter` y nodos Hunter) crea 1 `Process` padre (con `successCount`, `failedCount`, `endTime` y `steps` compactos) y persiste 1 `ProcessDetail` liviano por tienda vía `BatchWrite` (`detailType: 'marketplace_search'`, TTL alineado: 7 días para `live-search-hunter` y máximo 30 días para el resto de pipelines).
      * Caché en 2 niveles: memoria Lambda (in-flight + TTL) + lookup ultraligero en GSI `processType-timestamp-index` por `cacheKey` para evitar duplicar procesos entre instancias Lambda concurrentes.
    - HomologyMatcher.js aplica validación en 2 niveles:
      * Estricto (descarte): color, almacenamiento, RAM, pulgadas, kilos/litros, serie CPU y edición.

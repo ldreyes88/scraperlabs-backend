@@ -9,7 +9,7 @@ class ProcessDetailRepository {
    */
   static async create(detailData) {
     try {
-      const ttlDays = Number(detailData.ttlDays || 90);
+      const ttlDays = Number(detailData.ttlDays || 30);
       const { ttlDays: _ignoredTtlDays, ...rest } = detailData;
       const item = {
         detailId: uuidv4(),
@@ -44,7 +44,7 @@ class ProcessDetailRepository {
       const results = [];
       const timestamp = nowColombiaISO();
       const nowSec = Math.floor(Date.now() / 1000);
-      const defaultTtl = nowSec + (90 * 24 * 60 * 60);
+      const defaultTtl = nowSec + (30 * 24 * 60 * 60);
 
       // DynamoDB BatchWrite solo permite 25 items por batch
       const batchSize = 25;
