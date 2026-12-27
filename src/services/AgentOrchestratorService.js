@@ -7,6 +7,7 @@ const BotTrainingService = require('./BotTrainingService');
 const AIService = require('./AIService');
 const BookingService = require('./BookingService');
 const CatalogService = require('./CatalogService');
+const OrderFlowService = require('./OrderFlowService');
 const FollowUpService = require('./FollowUpService');
 const { nowColombiaISO } = require('../utils/time');
 const {
@@ -156,6 +157,51 @@ class AgentOrchestratorService {
         action: 'HUMAN_IN_CONTROL',
         actionData: { agentName: session.takeoverBy }
       };
+    }
+
+    // FLUJO HÍBRIDO DETERMINÍSTICO DE PEDIDOS (0ms / $0 tokens en botones/pasos guiados)
+    // Aplica automáticamente a cualquier bot con capability `catalog` (HGW, pizzerías, tiendas, etc.).
+    // Si el cliente hace una pregunta libre, devuelve null y continúa al orquestador IA normal.
+    if (Array.isArray(bot.capabilities) && bot.capabilities.includes('catalog')) {
+      try {
+        const orderFlowRes = await OrderFlowService.tryHandle({
+          message,
+          bot,
+          session,
+          userContact,
+          channel,
+          sessionId: currentSessionId,
+          interactiveReplyId: metadata?.interactiveReplyId || ''
+        });
+
+        if (orderFlowRes) {
+          try {
+            await ChatSessionRepository.addMessage(currentSessionId, {
+              role: 'assistant',
+              content: orderFlowRes.reply,
+              action: orderFlowRes.action,
+              metadata: orderFlowRes.actionData,
+              interactiveOptions: orderFlowRes.interactiveOptions || null
+            });
+            BotRepository.incrementMetric(botId, 'totalMessages').catch(() => {});
+          } catch (saveErr) {
+            console.warn('[Orchestrator] Advertencia guardando respuesta OrderFlow:', saveErr.message);
+          }
+
+          return {
+            sessionId: currentSessionId,
+            botId,
+            reply: orderFlowRes.reply,
+            intent: 'ORDER',
+            action: orderFlowRes.action,
+            actionData: orderFlowRes.actionData || null,
+            interactiveOptions: orderFlowRes.interactiveOptions || null,
+            quickSuggestions: bot.branding?.quickSuggestions || []
+          };
+        }
+      } catch (flowErr) {
+        console.warn('[Orchestrator] Advertencia en OrderFlowService (continuando con IA):', flowErr.message);
+      }
     }
 
     // MODO SIN IA (Plan Free / Flujos Básicos):

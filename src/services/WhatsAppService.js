@@ -1096,6 +1096,7 @@ class WhatsAppService {
       metadata: {
         whatsappPhoneId: businessPhoneNumberId,
         messageId: messageObj.id,
+        interactiveReplyId,
         userContact
       }
     });

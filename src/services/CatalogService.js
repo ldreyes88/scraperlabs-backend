@@ -1,5 +1,6 @@
 // src/services/CatalogService.js
 const BotRecordRepository = require('../repositories/BotRecordRepository');
+const { resolveBotTemplate } = require('../config/botTemplates');
 
 const normalizeText = (text = '') =>
   String(text || '')
@@ -61,11 +62,11 @@ class CatalogService {
     }
 
     const localProducts = await this.searchProducts(bot.botId, query, limit);
-    const isRestaurantMode = Boolean(bot?.commerceConfig?.restaurantMode);
+    const tpl = resolveBotTemplate(bot);
     return localProducts.map((p) => ({
       ...p,
       priceFormatted: formatCOP(p.price),
-      available: isRestaurantMode ? p.active !== false : (Number(p.stock) || 0) > 0,
+      available: tpl.skipStockDeduction ? p.active !== false : (Number(p.stock) || 0) > 0,
       externalSource: false
     }));
   }
@@ -131,7 +132,8 @@ class CatalogService {
 
     const source = this.getCatalogSource(bot);
     const isExternal = source.originDataType === 'external_db';
-    const isRestaurantMode = Boolean(bot?.commerceConfig?.restaurantMode);
+    const tpl = resolveBotTemplate(bot);
+    const skipStock = tpl.skipStockDeduction;
     const decremented = [];
     const resolvedItems = [];
 
@@ -175,8 +177,8 @@ class CatalogService {
           throw new Error(`Producto no encontrado o inactivo: ${reqItem.sku || reqItem.name}`);
         }
 
-        // En modo restaurante (comidas), solo se valida que el producto esté activo sin descontar stock finito
-        if (!isRestaurantMode) {
+        // En modo restaurante o distribuidor (sin stock finito), solo se valida que el producto esté activo
+        if (!skipStock) {
           // Descuento atómico en DynamoDB: falla si stock < qty
           try {
             await BotRecordRepository.decrementProductStock(bot.botId, product.sku, qty);
