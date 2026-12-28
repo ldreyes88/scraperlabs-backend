@@ -8,17 +8,19 @@ const PLANS = {
     createsEnterpriseClient: false,
     maxBots: 1,
     maxPipelines: 0,
+    maxItems: 5,
     aiEnabled: false,
     allowedCapabilities: ['web_chat'],
     allowedTemplates: ['services']
   },
   basic_flows: {
     id: 'basic_flows',
-    name: 'Flujos Básicos',
+    name: 'Starter',
     priceCop: 49000,
     createsEnterpriseClient: true,
     maxBots: 1,
     maxPipelines: 0,
+    maxItems: 100,
     aiEnabled: false,
     allowedCapabilities: ['web_chat', 'whatsapp', 'appointments', 'catalog'],
     allowedTemplates: ['services', 'barbershop', 'ecommerce', 'store', 'distributor', 'restaurant', 'hybrid']
@@ -30,9 +32,10 @@ const PLANS = {
     createsEnterpriseClient: true,
     maxBots: 1,
     maxPipelines: 1,
+    maxItems: 300,
     aiEnabled: true,
-    allowedCapabilities: ['web_chat', 'whatsapp', 'rag_scraping'],
-    allowedTemplates: ['services']
+    allowedCapabilities: ['web_chat', 'whatsapp', 'rag_scraping', 'appointments', 'catalog'],
+    allowedTemplates: ['services', 'barbershop', 'ecommerce', 'store', 'distributor', 'restaurant', 'hybrid']
   },
   pro: {
     id: 'pro',
@@ -41,17 +44,19 @@ const PLANS = {
     createsEnterpriseClient: true,
     maxBots: 2,
     maxPipelines: 2,
+    maxItems: 1000,
     aiEnabled: true,
     allowedCapabilities: ['web_chat', 'whatsapp', 'rag_scraping', 'appointments', 'catalog', 'followups'],
     allowedTemplates: ['services', 'barbershop', 'ecommerce', 'store', 'distributor', 'restaurant', 'hybrid']
   },
   enterprise: {
     id: 'enterprise',
-    name: 'Empresa',
+    name: 'Empresa / Escala',
     priceCop: 299000,
     createsEnterpriseClient: true,
     maxBots: 5,
     maxPipelines: 5,
+    maxItems: 5000,
     aiEnabled: true,
     allowedCapabilities: ['*'],
     allowedTemplates: ['services', 'barbershop', 'ecommerce', 'store', 'distributor', 'restaurant', 'hybrid']
@@ -95,7 +100,8 @@ function resolveUserPlan(dbUser = null) {
       allowedTemplates: [...freePlan.allowedTemplates],
       planLimits: {
         maxBots: freePlan.maxBots,
-        maxPipelines: freePlan.maxPipelines
+        maxPipelines: freePlan.maxPipelines,
+        maxItems: freePlan.maxItems
       }
     };
   }
@@ -129,6 +135,13 @@ function resolveUserPlan(dbUser = null) {
         ? 3
         : basePlan.maxPipelines;
 
+  const rawMaxItems = dbUser?.planLimits?.maxItems;
+
+  const maxItems =
+    rawMaxItems !== undefined && rawMaxItems !== null && !Number.isNaN(Number(rawMaxItems))
+      ? Math.max(0, Number(rawMaxItems))
+      : basePlan.maxItems;
+
   return {
     plan: basePlan.id,
     planName: basePlan.name,
@@ -137,7 +150,8 @@ function resolveUserPlan(dbUser = null) {
     allowedTemplates: [...basePlan.allowedTemplates],
     planLimits: {
       maxBots,
-      maxPipelines
+      maxPipelines,
+      maxItems
     }
   };
 }

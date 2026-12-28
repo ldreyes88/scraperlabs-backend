@@ -127,6 +127,19 @@ exports.updateOperationsConfig = async (req, res, next) => {
           message: `Tu plan (${tenant.planName || tenant.plan}) no incluye seguimiento automático. Mejora al plan Negocio Pro o Empresa.`
         });
       }
+
+      const maxItems = tenant.planLimits?.maxItems;
+      if (
+        maxItems !== undefined &&
+        Array.isArray(bookingConfig?.services) &&
+        bookingConfig.services.length > maxItems
+      ) {
+        return res.status(403).json({
+          success: false,
+          code: 'PLAN_LIMIT_REACHED',
+          message: `Tu plan (${tenant.planName || tenant.plan}) permite máximo ${maxItems} productos o servicios. Mejora tu plan para agregar más.`
+        });
+      }
     }
 
     const updatePayload = {};
@@ -304,7 +317,24 @@ exports.upsertProducts = async (req, res, next) => {
     const { botId } = req.params;
     await ensureBotAccess(req, botId);
 
+    const tenant = req.tenant;
+    const maxItems = tenant && !tenant.isAdmin ? tenant.planLimits?.maxItems : null;
+
     if (Array.isArray(req.body?.products)) {
+      if (maxItems !== null && maxItems !== undefined) {
+        const existing = await BotRecordRepository.listProducts(botId);
+        const existingSkus = new Set(existing.map((p) => String(p.sku || '').toUpperCase()));
+        const newCount = req.body.products.filter(
+          (p) => !p.sku || !existingSkus.has(String(p.sku).toUpperCase())
+        ).length;
+        if (existing.length + newCount > maxItems) {
+          return res.status(403).json({
+            success: false,
+            code: 'PLAN_LIMIT_REACHED',
+            message: `Tu plan (${tenant.planName || tenant.plan}) permite máximo ${maxItems} productos. Actualmente tienes ${existing.length}. Mejora tu plan para cargar más productos.`
+          });
+        }
+      }
       const saved = await BotRecordRepository.bulkUpsertProducts(botId, req.body.products);
       return res.status(201).json({
         success: true,
@@ -315,6 +345,18 @@ exports.upsertProducts = async (req, res, next) => {
 
     if (!req.body?.name) {
       return res.status(400).json({ success: false, message: 'El nombre del producto es requerido' });
+    }
+
+    if (maxItems !== null && maxItems !== undefined) {
+      const existing = await BotRecordRepository.listProducts(botId);
+      const isUpdate = req.body?.sku && existing.some((p) => String(p.sku) === String(req.body.sku));
+      if (!isUpdate && existing.length >= maxItems) {
+        return res.status(403).json({
+          success: false,
+          code: 'PLAN_LIMIT_REACHED',
+          message: `Alcanzaste el límite de ${maxItems} productos de tu plan (${tenant.planName || tenant.plan}). Mejora tu plan para agregar más.`
+        });
+      }
     }
 
     const saved = await BotRecordRepository.upsertProduct(botId, req.body);
