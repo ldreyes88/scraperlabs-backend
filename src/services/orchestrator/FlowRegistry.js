@@ -7,6 +7,7 @@
  * Respeta `botConfig.aiConfig.mode` (`off` | `hybrid` | `full`).
  */
 const OrderFlowService = require('../OrderFlowService');
+const BookingFlowService = require('../BookingFlowService');
 const SessionLifecycle = require('./SessionLifecycle');
 const BotConfigResolver = require('./BotConfigResolver');
 const { handleFlowOnly } = require('./handlers/flowOnlyHandler');
@@ -72,7 +73,54 @@ registerFlow({
   }
 });
 
-// 2. Flujo determinista sin IA (Plan Free / Starter con `aiConfig.mode === 'off'`)
+// 2. Flujo híbrido determinista de citas (0ms / $0 tokens en pasos guiados; habilita citas en Plan Starter sin IA)
+registerFlow({
+  id: 'booking_flow',
+  priority: 15,
+  shouldRun: ({ botConfig }) => {
+    if (!BotConfigResolver.hasCapability(botConfig, 'appointments')) return false;
+    const bookingProfile = BookingFlowService.resolveProfile(botConfig.bot);
+    if (!bookingProfile.enabled) return false;
+    if (botConfig.aiConfig?.mode === 'full' && !bookingProfile.forceInFullAI) return false;
+    return true;
+  },
+  execute: async ({ botConfig, session, sessionId, message, userContact, channel, metadata }) => {
+    const { bot, botId } = botConfig;
+    const bookingRes = await BookingFlowService.tryHandle({
+      message,
+      bot,
+      session,
+      userContact,
+      channel,
+      sessionId,
+      interactiveReplyId: metadata?.interactiveReplyId || ''
+    });
+
+    if (!bookingRes) return null;
+
+    await SessionLifecycle.saveAssistantReply({
+      botId,
+      sessionId,
+      reply: bookingRes.reply,
+      action: bookingRes.action,
+      actionData: bookingRes.actionData,
+      interactiveOptions: bookingRes.interactiveOptions || null
+    });
+
+    return {
+      sessionId,
+      botId,
+      reply: bookingRes.reply,
+      intent: 'BOOKING',
+      action: bookingRes.action,
+      actionData: bookingRes.actionData || null,
+      interactiveOptions: bookingRes.interactiveOptions || null,
+      quickSuggestions: BotConfigResolver.getSuggestionsForIntent(botConfig, 'BOOKING')
+    };
+  }
+});
+
+// 3. Flujo determinista sin IA (Plan Free / Starter con `aiConfig.mode === 'off'`)
 registerFlow({
   id: 'faq_flow',
   priority: 90,

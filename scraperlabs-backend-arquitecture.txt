@@ -108,8 +108,9 @@ ARQUITECTURA DE AGENTES CONVERSACIONALES Y BOTS MULTI-TENANT (OFERTY & SCRAPERLA
           ├──> [SessionLifecycle] (Sesión DynamoDB, Hidratación, Human Takeover, FollowUp)
           │
           ├──> [FlowRegistry] (Flujos deterministas pre-IA enchufables según `aiConfig.mode`)
-          │     ├── `order_flow` ──> OrderFlowService (0-tokens, comparte `CartStateService` con la IA)
-          │     └── `faq_flow`   ──> flowOnlyHandler (cuando `aiConfig.mode === 'off'`)
+          │     ├── `order_flow`   ──> OrderFlowService (0-tokens, comparte `CartStateService` con la IA)
+          │     ├── `booking_flow` ──> BookingFlowService (0-tokens, habilita citas en Plan Starter sin IA y comparte `pendingBooking`)
+          │     └── `faq_flow`     ──> flowOnlyHandler (cuando `aiConfig.mode === 'off'`)
           │
           ├──> [IntentRouter] (Guardrails configurables + Atajos 0-tokens + Prompt composicional vía `AgentAIClient`)
           │

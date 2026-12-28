@@ -164,7 +164,42 @@ const BOT_TEMPLATES = {
         'Ver casos de éxito'
       ]
     }
+  },
+  hybrid: {
+    id: 'hybrid',
+    label: 'Híbrido (Catálogo + Citas)',
+    description: 'Combina catálogo/pedidos con agenda de citas en el mismo asistente.',
+    defaultCapabilities: ['catalog', 'appointments'],
+    catalogLabel: 'catálogo',
+    catalogTitle: 'Catálogo',
+    itemLabel: 'producto',
+    itemPlural: 'productos',
+    pickupLabel: 'Recoger en sede',
+    dispatchLabel: 'despacho',
+    confirmClosing: '¡Listo! Hemos registrado tu solicitud.',
+    skipStockDeduction: false,
+    defaultDeliveryEta: '1 a 3 días hábiles',
+    restrictedReplyTemplate:
+      'Como asistente oficial de {{botName}}, únicamente puedo ayudarte con nuestros productos, pedidos y agendamiento de citas. ¿Cómo te puedo ayudar hoy?',
+    defaultSuggestions: [
+      'Ver catálogo y precios',
+      'Agendar una cita',
+      'Hacer un pedido'
+    ],
+    suggestionsByIntent: {}
   }
+};
+
+/**
+ * Aliases de compatibilidad con los nombres de plantilla definidos en `src/config/plans.js`
+ * (`services`, `store`, `hybrid`, etc.).
+ */
+const TEMPLATE_ALIASES = {
+  services: 'lead_sales',
+  store: 'ecommerce',
+  shop: 'ecommerce',
+  clinic: 'barbershop',
+  spa: 'barbershop'
 };
 
 /**
@@ -296,12 +331,13 @@ const LEGACY_BOT_PROFILES = {
 
 function inferTemplateKey(bot = {}) {
   const rawTemplate = String(bot?.template || '').trim().toLowerCase();
-  if (BOT_TEMPLATES[rawTemplate]) {
+  const aliasedTemplate = TEMPLATE_ALIASES[rawTemplate] || rawTemplate;
+  if (BOT_TEMPLATES[aliasedTemplate]) {
     const commerceCfg = bot?.commerceConfig || {};
-    if (rawTemplate === 'ecommerce' && commerceCfg.restaurantMode && !commerceCfg.skipStockDeduction) {
+    if (aliasedTemplate === 'ecommerce' && commerceCfg.restaurantMode && !commerceCfg.skipStockDeduction) {
       return 'restaurant';
     }
-    return rawTemplate;
+    return aliasedTemplate;
   }
 
   const caps = Array.isArray(bot?.capabilities) ? bot.capabilities : [];
@@ -342,6 +378,7 @@ function resolveBotTemplate(bot = {}) {
 
 module.exports = {
   BOT_TEMPLATES,
+  TEMPLATE_ALIASES,
   LEGACY_BOT_PROFILES,
   resolveBotTemplate
 };

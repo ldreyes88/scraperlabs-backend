@@ -3,7 +3,7 @@ scraperlab-backend/
 │   ├── config/
 │   │   ├── database.js                 (Configuración DynamoDB: Providers, Domains, Pipelines, Nodes, etc.)
 │   │   ├── plans.js                    (Catálogo declarativo de planes, cuotas y capacidades por usuario)
-│   │   └── botTemplates.js             (Plantillas declarativas por vertical: ecommerce, distributor, restaurant, barbershop, live_commerce, lead_sales)
+│   │   └── botTemplates.js             (Plantillas declarativas + aliases plans.js: ecommerce, distributor, restaurant, barbershop, live_commerce, lead_sales, hybrid)
 │   ├── handlers/
 │   │   ├── analytics.js                (Telemetría /track y dashboard de analítica multi-tenant)
 │   │   ├── aiUsage.js                  (Dashboard de consumo exacto de tokens y costos estimados de IA)
@@ -28,7 +28,7 @@ scraperlab-backend/
 │   │   ├── orchestrator/
 │   │   │   ├── AgentAIClient.js        (Módulo IA plug-and-play: modo off/hybrid/full, proveedor, modelo, fallback, tono y guardrails desde bot.aiConfig)
 │   │   │   ├── CartStateService.js     (Fuente única de verdad del carrito unificado, moneda, deliveryModes, paymentMethods y horarios)
-│   │   │   ├── FlowRegistry.js         (Registro declarativo de flujos deterministas pre-IA enchufables: order_flow, faq_flow)
+│   │   │   ├── FlowRegistry.js         (Registro declarativo de flujos deterministas pre-IA enchufables: order_flow, booking_flow, faq_flow)
 │   │   │   ├── BotConfigResolver.js    (Resolución declarativa de bot, capabilities, aiConfig, commerceProfile, sugerencias y triggers)
 │   │   │   ├── SessionLifecycle.js     (Sesiones DynamoDB, hidratación, Human Takeover, persistencia y FollowUp)
 │   │   │   ├── IntentRouter.js         (Guardrails configurables, atajos 0-tokens y clasificador composicional vía AgentAIClient)
@@ -43,6 +43,7 @@ scraperlab-backend/
 │   │   │       ├── knowledgeHandler.js      (RAG con BotTrainingService, saludos declarativos y guardrails vía AgentAIClient)
 │   │   │       └── liveCommerceHandler.js   (Búsqueda live multi-tienda vía HunterService y Gift Advisor vía AgentAIClient)
 │   │   ├── OrderFlowService.js         (Motor determinista 0-tokens declarativo: checkoutSteps, deliveryModes, paymentMethods y CartStateService)
+│   │   ├── BookingFlowService.js       (Motor determinista 0-tokens de citas guiadas: habilita agenda con botones incluso en planes sin IA)
 │   │   ├── BookingService.js           (Lógica de agenda, festivos Colombia y reservas atómicas multi-slot)
 │   │   ├── CatalogService.js           (Adaptador unificado de catálogo interno BotRecords / externo y órdenes)
 │   │   ├── FollowUpService.js          (Seguimiento automático de flujos abandonados y re-engagement WhatsApp)

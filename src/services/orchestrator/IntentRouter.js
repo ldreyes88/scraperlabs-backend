@@ -183,21 +183,22 @@ class IntentRouter {
     }
 
     if (hasLeadCapture) {
+      const customLeadFields = Array.isArray(bot.leadConfig?.requiredFields)
+        ? bot.leadConfig.requiredFields.filter((f) => f && f !== 'project')
+        : [];
+      const leadFieldNames = Array.from(
+        new Set(['name', 'email', 'phone', 'company', 'targetUrl', 'projectSummary', ...customLeadFields])
+      );
       categories.push(
-        '"LEAD": Si el usuario menciona que quiere cotizar, contratar, solicita presupuesto, describe un proyecto/necesidad, comparte datos de contacto (email, teléfono, nombre, empresa) o una URL/sitio web objetivo, O responde a preguntas previas del bot para completar sus datos de cotización.'
+        '"LEAD": Si el usuario menciona que quiere cotizar, contratar, solicita presupuesto, describe un proyecto/necesidad, comparte datos de contacto o responde a preguntas previas del bot para completar sus datos.'
       );
       allowedIntents.push('LEAD');
       extractionRules.push(
-        '- Extrae datos de contacto si los menciona en este mensaje (name, email, phone, company, targetUrl, projectSummary).'
+        `- Extrae datos de calificación/contacto si los menciona en este mensaje (${leadFieldNames.join(', ')}).`
       );
-      Object.assign(entityFields, {
-        name: null,
-        email: null,
-        phone: null,
-        company: null,
-        targetUrl: null,
-        projectSummary: null
-      });
+      for (const field of leadFieldNames) {
+        entityFields[field] = null;
+      }
     }
 
     categories.push(

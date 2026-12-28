@@ -5,6 +5,7 @@
  * y agenda atómicamente multi-slot en `ScraperLab-BotRecords`.
  */
 const BookingService = require('../../BookingService');
+const BookingFlowService = require('../../BookingFlowService');
 const AgentAIClient = require('../AgentAIClient');
 const ChatSessionRepository = require('../../../repositories/ChatSessionRepository');
 const { nowColombiaISO } = require('../../../utils/time');
@@ -27,6 +28,8 @@ async function handleBooking({
 }) {
   const { bot } = botConfig;
   const config = BookingService.getBookingConfig(bot);
+  const profile = BookingFlowService.resolveProfile(bot);
+  const fmtPrice = (v = 0) => `${profile.currencySymbol}${Number(v || 0).toLocaleString(profile.locale)}`;
   const today = nowColombiaISO().slice(0, 10);
   const prevDraft = session?.metadata?.pendingBooking || {};
 
@@ -172,7 +175,9 @@ async function handleBooking({
 
   const updatedDraft = {
     bookingAction: 'book',
+    serviceId: matchedService?.id || prevDraft.serviceId || null,
     serviceName: matchedService?.name || draftServiceName || null,
+    staffId: effectiveStaff?.id || prevDraft.staffId || null,
     staffName: effectiveStaff?.name || draftStaffName || null,
     date: draftDate,
     time: draftTime,
@@ -200,9 +205,11 @@ async function handleBooking({
 
       await ChatSessionRepository.updateMetadata(sessionId, { pendingBooking: null }).catch(() => {});
 
-      const priceText = booked.price > 0 ? ` ($${booked.price.toLocaleString('es-CO')})` : '';
+      const priceText = booked.price > 0 ? ` (${fmtPrice(booked.price)})` : '';
       return {
-        reply: `✅ *¡Cita confirmada en ${bot.name}!*\n\n• *Código:* #${booked.appointmentId}\n• *Servicio:* ${booked.serviceName}${priceText}\n• *Especialista:* ${booked.staffName}\n• *Fecha:* ${booked.date}\n• *Hora:* ${booked.time}\n${booked.customerName ? `• *Cliente:* ${booked.customerName}\n` : ''}\nTe esperamos. Si necesitas reprogramar o cancelar, solo escríbenos por este mismo chat.`,
+        reply:
+          profile.messages.confirmed ||
+          `✅ *¡${profile.appointmentLabel[0].toUpperCase()}${profile.appointmentLabel.slice(1)} confirmada en ${bot.name}!*\n\n• *Código:* #${booked.appointmentId}\n• *${profile.serviceLabel[0].toUpperCase()}${profile.serviceLabel.slice(1)}:* ${booked.serviceName}${priceText}\n• *${profile.specialistLabel[0].toUpperCase()}${profile.specialistLabel.slice(1)}:* ${booked.staffName}\n• *Fecha:* ${booked.date}\n• *Hora:* ${booked.time}\n${booked.customerName ? `• *Cliente:* ${booked.customerName}\n` : ''}\nTe esperamos. Si necesitas reprogramar o cancelar, solo escríbenos por este mismo chat.`,
         action: 'BOOKING_CONFIRMED',
         actionData: { appointment: booked },
         interactiveOptions: null
@@ -233,13 +240,13 @@ async function handleBooking({
   }
 
   const servicesSummary = config.services
-    .map((s) => `- ${s.name}: $${Number(s.price || 0).toLocaleString('es-CO')} (${s.durationMin || 30} min)`)
+    .map((s) => `- ${s.name}: ${fmtPrice(s.price)} (${s.durationMin || 30} min)`)
     .join('\n');
 
   const slotsSummary = availability.isClosed
     ? `NEGOCIO CERRADO EL ${targetDate} — Motivo: ${availability.closedReason}. Informa amablemente que ese día estamos cerrados por ese motivo e invita al cliente a elegir otra fecha.`
     : availability.staffAvailability
-        .map((s) => `- *${s.staffName}*: ${s.slots.length > 0 ? s.slots.slice(0, 10).join(', ') : 'Sin horarios libres ese día'}`)
+        .map((s) => `- *${s.staffName}*: ${s.slots.length > 0 ? s.slots.slice(0, profile.maxSlotsShown).join(', ') : 'Sin horarios libres ese día'}`)
         .join('\n');
 
   const opCfg = AgentAIClient.getOperationConfig(botConfig, 'booking');
@@ -248,15 +255,16 @@ async function handleBooking({
   const prompt = `Eres el asistente oficial de agendamiento de "${bot.name}".
 Fecha actual (Colombia): ${today}.
 Fecha consultada: ${targetDate}.
-Canal: ${channel}.${styleDirectives}
+Canal: ${channel}.
+Terminología del negocio: ${profile.serviceLabel} / ${profile.specialistLabel} / ${profile.appointmentLabel}.${styleDirectives}
 
-=== SERVICIOS DISPONIBLES (DATOS REALES) ===
-${servicesSummary || 'No hay servicios configurados aún.'}
+=== ${profile.servicePlural.toUpperCase()} DISPONIBLES (DATOS REALES) ===
+${servicesSummary || `No hay ${profile.servicePlural} configurados aún.`}
 
 === DISPONIBILIDAD REAL PARA ${targetDate} (DYNAMODB - NO INVENTES OTROS HORARIOS) ===
-${slotsSummary || 'No hay especialistas con horario configurado para este día.'}
+${slotsSummary || `No hay ${profile.specialistPlural} con horario configurado para este día.`}
 
-Borrador acumulado de la cita hasta ahora:
+Borrador acumulado de la ${profile.appointmentLabel} hasta ahora:
 ${JSON.stringify(updatedDraft, null, 2)}
 
 Historial reciente:
@@ -265,9 +273,9 @@ ${(history || []).slice(-(opCfg.historyWindow || 6)).map((h) => `${h.role}: ${h.
 Último mensaje del cliente: "${message}"
 
 Instrucciones obligatorias:
-1. Muestra ÚNICAMENTE servicios, especialistas y horarios que aparezcan en los bloques de DATOS REALES arriba. NUNCA inventes horarios ni precios.
-2. Si el cliente no ha elegido servicio, barbero/especialista, fecha u hora, ayúdale proponiendo las opciones reales disponibles de forma clara y ordenada.
-3. Si ya eligió servicio, especialista, fecha y hora que SÍ está en la lista de disponibles, muéstrale el resumen (servicio, barbero, fecha y hora) y pídele que responda *"Sí"* para dejar la cita confirmada de inmediato.
+1. Muestra ÚNICAMENTE ${profile.servicePlural}, ${profile.specialistPlural} y horarios que aparezcan en los bloques de DATOS REALES arriba. NUNCA inventes horarios ni precios.
+2. Si el cliente no ha elegido ${profile.serviceLabel}, ${profile.specialistLabel}, fecha u hora, ayúdale proponiendo las opciones reales disponibles de forma clara y ordenada.
+3. Si ya eligió ${profile.serviceLabel}, ${profile.specialistLabel}, fecha y hora que SÍ está en la lista de disponibles, muéstrale el resumen y pídele que responda *"Sí"* para dejar la ${profile.appointmentLabel} confirmada de inmediato.
 4. Usa *asterisco simple* para negritas en WhatsApp, nunca **doble**. Sé amable, claro y conciso.`;
 
   let interactiveOptions = null;
