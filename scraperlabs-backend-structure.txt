@@ -11,6 +11,7 @@ scraperlab-backend/
 │   │   ├── chat.js                     (Endpoints conversacionales, captura de leads y sesiones)
 │   │   ├── whatsapp.js                 (Webhooks verificación/recepción de WhatsApp Cloud API y envío manual)
 │   │   ├── emails.js                   (Email Hub Multi-Marca: envío individual/batch, campañas/plantillas por empresa, supresiones y webhook SNS)
+│   │   ├── payments.js                 (Módulo Agnóstico de Pagos: /api/payments/intent, approve-manual y webhooks multi-tenant /webhook/:provider)
 │   │   ├── match.js                    (Motor central HTTP de homología, clustering de similares y outliers: /api/match/evaluate|cluster|outliers)
 │   │   ├── scraper.js                  (Endpoints de scraping)
 │   │   ├── providers.js                (CRUD de proveedores)
@@ -33,6 +34,7 @@ scraperlab-backend/
 │   │   │   ├── SessionLifecycle.js     (Sesiones DynamoDB, hidratación, Human Takeover, persistencia y FollowUp)
 │   │   │   ├── IntentRouter.js         (Guardrails configurables, atajos 0-tokens y clasificador composicional vía AgentAIClient)
 │   │   │   ├── IntentRegistry.js       (Registro central de handlers por intención y validación de capabilities)
+│   │   │   ├── paymentListeners.js     (Listeners desacoplados DomainEventBus -> bot_order/bot_appointment al aprobarse pagos)
 │   │   │   └── handlers/
 │   │   │       ├── flowOnlyHandler.js       (Modo sin IA aiConfig.mode=off: FAQs, servicios y botones rápidos)
 │   │   │       ├── restrictedHandler.js     (Bloqueo determinista de guardrails con restrictedReply declarativo)
@@ -47,6 +49,9 @@ scraperlab-backend/
 │   │   ├── BookingService.js           (Lógica de agenda, festivos Colombia y reservas atómicas multi-slot)
 │   │   ├── CatalogService.js           (Adaptador unificado de catálogo interno BotRecords / externo y órdenes)
 │   │   ├── FollowUpService.js          (Seguimiento automático de flujos abandonados y re-engagement WhatsApp)
+│   │   ├── PaymentService.js           (Servicio agnóstico de pagos: intents polimórficos, webhooks idempotentes y emisión en DomainEventBus)
+│   │   ├── events/
+│   │   │   └── DomainEventBus.js       (Bus de eventos de dominio + despacho opcional a callbackUrl HTTP)
 │   │   ├── WhatsAppService.js          (Servicio de integración WhatsApp Cloud API de Meta multi-empresa y perfil)
 │   │   ├── S3MediaService.js           (Gestión de avatares de bots en S3 bajo media.influenty.com/scraperlabs/bots/)
 │   │   ├── EmailService.js             (Email Hub Multi-Marca para Oferty, Influenty y ScraperLabs con supresión y fallback)
@@ -90,7 +95,8 @@ scraperlab-backend/
 │   │   ├── ProcessRepository.js        (Acceso a Process table)
 │   │   │   ├── ProcessDetailRepository.js  (Acceso a ProcessDetail table)
 │   │   ├── EmailSuppressionRepository.js (Lista de supresión global/por marca para rebotes, quejas y desuscripciones)
-│   │   └── EmailCampaignRepository.js  (Single-Table ScraperLab-EmailCampaigns: campañas por empresa y ledger de envíos deduplicados)
+│   │   ├── EmailCampaignRepository.js  (Single-Table ScraperLab-EmailCampaigns: campañas por empresa y ledger de envíos deduplicados)
+│   │   └── PaymentRepository.js        (Single-Table idempotente de intents, índice por tenant, punteros externos y locks de webhook)
 │   ├── strategies/
 │   │   ├── BaseStrategy.js             (Clase base para providers)
 │   │   ├── ScraperAPIStrategy.js       (Implementación ScraperAPI)
@@ -110,6 +116,12 @@ scraperlab-backend/
 │   │   │   ├── SesEmailStrategy.js     (AWS SES v2 con IAM Role, Configuration Sets y List-Unsubscribe)
 │   │   │   ├── ResendEmailStrategy.js  (Resend API como proveedor alternativo o fallback)
 │   │   │   └── EmailStrategyFactory.js (Factory configurable para cambiar proveedor sin tocar código)
+│   │   ├── payment/
+│   │   │   ├── BasePaymentStrategy.js  (Contrato base agnóstico de pasarelas de pago)
+│   │   │   ├── ManualTransferStrategy.js (Transferencias manuales Nequi/Daviplata/Bre-B/Contra entrega $0 comisión)
+│   │   │   ├── WompiStrategy.js        (Wompi Bancolombia: Links de pago /v1/payment_links + verificación SHA-256)
+│   │   │   ├── BoldStrategy.js         (Bold Colombia: API Link de Pagos + verificación HMAC-SHA256)
+│   │   │   └── PaymentStrategyFactory.js (Factory extensible de proveedores de pago por tenant/bot)
 │   │   └── domain/
 │   │       ├── BaseDomainStrategy.js   (Clase base para dominios)
 │   │       ├── GenericDynamicStrategy.js (Estrategia dinámica genérica)

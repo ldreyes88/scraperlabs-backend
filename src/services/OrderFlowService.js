@@ -916,6 +916,43 @@ class OrderFlowService {
 
         await CartStateService.completeOrder(sessionId, flow, order.orderId);
 
+        // Integración agnóstica opcional con PaymentService si el bot tiene pasarela habilitada
+        let paymentIntent = null;
+        const payObj = CartStateService.resolvePaymentMethod(profile, order.paymentMethod);
+        const paymentProvider =
+          payObj?.provider ||
+          (bot.paymentConfig?.enabled && ['wompi', 'bold'].includes(order.paymentMethod)
+            ? order.paymentMethod
+            : bot.paymentConfig?.enabled && payObj?.online
+            ? bot.paymentConfig.provider
+            : null);
+
+        if (bot.paymentConfig?.enabled && paymentProvider && Number(order.total) > 0) {
+          try {
+            const PaymentService = require('./PaymentService');
+            const { registerBotPaymentListeners } = require('./orchestrator/paymentListeners');
+            registerBotPaymentListeners();
+            paymentIntent = await PaymentService.createPaymentIntent({
+              tenantId: bot.clientId || bot.botId,
+              botId: bot.botId,
+              provider: paymentProvider,
+              paymentConfig: bot.paymentConfig,
+              referenceType: 'bot_order',
+              referenceId: order.orderId,
+              amount: order.total,
+              currency: profile.currency || 'COP',
+              title: `Pedido #${order.orderId} - ${bot.name}`,
+              description: order.items.map((i) => `${i.quantity}x ${i.name}`).join(', '),
+              customer: {
+                name: order.customerName,
+                phone: customerPhone
+              }
+            });
+          } catch (payErr) {
+            console.warn('[OrderFlowService] Advertencia generando link de pago:', payErr.message);
+          }
+        }
+
         const itemsLines = order.items
           .map(
             (i) =>
@@ -928,8 +965,12 @@ class OrderFlowService {
           order.deliveryFee > 0 ? CartStateService.formatMoney(order.deliveryFee, profile) : 'GRATIS';
         const etaLine = profile.deliveryEta ? `\n• *Entrega estimada:* ${profile.deliveryEta}` : '';
         const modeObj = CartStateService.resolveDeliveryMode(profile, order.deliveryMode);
-        const payObj = CartStateService.resolvePaymentMethod(profile, order.paymentMethod);
         const closingLine = profile.messages?.confirmClosing || tpl.confirmClosing;
+        const paymentLinkLine = paymentIntent?.paymentUrl
+          ? `\n\n💳 *Paga en línea de forma segura aquí:*\n👉 ${paymentIntent.paymentUrl}`
+          : paymentIntent?.instructions
+          ? `\n\n💳 *Instrucciones de pago (Ref. ${paymentIntent.paymentId}):*\n${paymentIntent.instructions}`
+          : '';
 
         return {
           reply: `✅ *¡Pedido confirmado en ${bot.name}!*\n\n• *Orden:* #${order.orderId}\n${itemsLines}\n• *Subtotal:* ${CartStateService.formatMoney(
@@ -944,9 +985,9 @@ class OrderFlowService {
                 ? `${modeObj.shortLabel} (${order.address || ''})`
                 : modeObj.shortLabel
               : order.deliveryMode
-          }\n• *Pago:* ${payObj?.label || order.paymentMethod}${etaLine}\n\n${closingLine}`,
+          }\n• *Pago:* ${payObj?.label || order.paymentMethod}${etaLine}${paymentLinkLine}\n\n${closingLine}`,
           action: 'ORDER_CREATED',
-          actionData: { order },
+          actionData: { order, ...(paymentIntent ? { paymentIntent } : {}) },
           interactiveOptions: {
             type: 'buttons',
             buttonLabel: '¿Qué deseas hacer?',

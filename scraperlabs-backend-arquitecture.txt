@@ -126,6 +126,27 @@ ARQUITECTURA DE AGENTES CONVERSACIONALES Y BOTS MULTI-TENANT (OFERTY & SCRAPERLA
           └──> DynamoDB (ScraperLab-Bots, ScraperLab-BotKnowledge, ScraperLab-ChatSessions, ScraperLab-BotRecords)
 
 ================================================================================
+MÓDULO AGNÓSTICO DE PAGOS & EVENT BUS DE DOMINIO (WOMPI, BOLD, MANUAL)
+================================================================================
+
+[Consumidores: OrderFlowService / BookingFlowService / Planes SaaS / Oferty / Influenty]
+          │  createPaymentIntent({ tenantId, referenceType, referenceId, amount, currency, callbackUrl })
+          ▼
+ [PaymentService] (100% agnóstico — NO importa CatalogService, BookingService ni WhatsAppService)
+          │
+          ├──> [PaymentStrategyFactory -> src/strategies/payment/*]
+          │     ├── ManualTransferStrategy (Nequi/Daviplata/Bre-B/Contra entrega, $0 comisión, aprobación manual)
+          │     ├── WompiStrategy          (POST /v1/payment_links + verificación SHA-256 X-Event-Checksum)
+          │     └── BoldStrategy           (POST /online/link/v1 + verificación HMAC-SHA256 x-bold-signature)
+          │
+          ├──> [PaymentRepository] (Single-Table sobre ScraperLab-BotRecords o PAYMENTS_TABLE_NAME)
+          │     └── Intent (`PAY#<id>`), Índice tenant (`PAY#TENANT#<id>`), Puntero externo y Lock idempotente (`PAY#EVENT#<provider>`)
+          │
+          └──> [DomainEventBus] (`payment.created`, `payment.approved`, `payment.declined`, `payment.expired`, `payment.refunded`)
+                ├── Listener desacoplado (`paymentListeners.js`) -> `bot_order` (marca orden `paid` + avisa WhatsApp)
+                └── `callbackUrl` HTTP opcional -> notifica a cualquier backend externo (Oferty / Influenty / Webhooks)
+
+================================================================================
 PLATAFORMA CENTRALIZADA DE ANALÍTICA MULTI-TENANT & CONTROL DINÁMICO DE MÓDULOS
 ================================================================================
 

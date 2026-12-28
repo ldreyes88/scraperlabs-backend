@@ -26,6 +26,7 @@ const analyticsHandler = require('./src/handlers/analytics');
 const aiUsageHandler = require('./src/handlers/aiUsage');
 const emailsHandler = require('./src/handlers/emails');
 const matchHandler = require('./src/handlers/match');
+const paymentsHandler = require('./src/handlers/payments');
 
 const app = express();
 
@@ -61,7 +62,14 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
-app.use(express.json({ limit: '10mb' }));
+app.use(
+  express.json({
+    limit: '10mb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf.toString('utf8');
+    }
+  })
+);
 app.use(express.text({ type: 'text/plain', limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -269,6 +277,15 @@ app.get('/api/process/stats', verifyAuth, requireRole(['admin', 'api_user']), pr
 app.get('/api/process/health-report', verifyAuth, requireRole(['admin']), processHandler.getHealthReport);
 app.get('/api/process/stats/domain/:domainId', verifyAuth, requireRole(['admin', 'api_user']), processHandler.getDomainStats);
 app.delete('/api/process/:logId', verifyAuth, requireRole(['admin']), processHandler.deleteLog);
+
+// 💳 Módulo Agnóstico de Pagos (ManualTransfer, Wompi, Bold — Links de pago + Webhooks idempotentes)
+app.get('/api/payments/providers', verifyAuth, paymentsHandler.listProviders);
+app.get('/api/payments', verifyAuth, resolveTenant, paymentsHandler.listPayments);
+app.get('/api/payments/:paymentId', verifyAuth, resolveTenant, paymentsHandler.getPayment);
+app.post('/api/payments/intent', verifyAuth, resolveTenant, paymentsHandler.createIntent);
+app.post('/api/payments/:paymentId/approve-manual', verifyAuth, resolveTenant, paymentsHandler.approveManual);
+app.post('/api/payments/webhook/:provider', paymentsHandler.handleWebhook);
+app.post('/api/payments/webhook/:provider/:botId', paymentsHandler.handleWebhook);
 
 // 📊 Analytics & Metricas consolidadas (Dashboard optimizado estilo Oferty)
 app.post('/api/analytics/track', analyticsHandler.trackEvent);

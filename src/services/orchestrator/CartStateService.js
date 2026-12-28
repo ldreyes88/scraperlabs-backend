@@ -39,6 +39,20 @@ const DEFAULT_PAYMENT_CATALOG = {
     id: 'tarjeta',
     label: '💳 Tarjeta / Datáfono',
     keywords: ['tarjeta', 'datafono', 'datáfono', 'credito', 'debito']
+  },
+  wompi: {
+    id: 'wompi',
+    label: '💳 Pago en línea (Wompi)',
+    keywords: ['wompi', 'online', 'linea', 'link', 'pse'],
+    provider: 'wompi',
+    online: true
+  },
+  bold: {
+    id: 'bold',
+    label: '💳 Pago en línea (Bold)',
+    keywords: ['bold', 'online', 'linea', 'link'],
+    provider: 'bold',
+    online: true
   }
 };
 
@@ -188,7 +202,9 @@ class CartStateService {
             id,
             label: preset?.label || id,
             keywords: preset?.keywords || [normalizeText(id)],
-            instructions: extraInstructions
+            instructions: extraInstructions,
+            ...(preset?.provider ? { provider: preset.provider } : {}),
+            ...(preset?.online ? { online: true } : {})
           };
         }
         if (entry && entry.id) {
@@ -201,7 +217,9 @@ class CartStateService {
               : preset?.keywords || [normalizeText(entry.label || entry.id)],
             instructions:
               entry.instructions ||
-              (entry.id === 'nequi' && commerceCfg.nequiNumber ? `Nequi: ${commerceCfg.nequiNumber}` : '')
+              (entry.id === 'nequi' && commerceCfg.nequiNumber ? `Nequi: ${commerceCfg.nequiNumber}` : ''),
+            ...(entry.provider || preset?.provider ? { provider: entry.provider || preset?.provider } : {}),
+            ...(entry.online !== undefined ? { online: Boolean(entry.online) } : preset?.online ? { online: true } : {})
           };
         }
         return null;

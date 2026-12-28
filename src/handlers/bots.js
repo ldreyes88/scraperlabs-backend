@@ -232,6 +232,7 @@ exports.createBot = async (req, res, next) => {
       leadConfig: requestedLeadConfig,
       liveCommerceConfig: requestedLiveCommerceConfig,
       followUpConfig: requestedFollowUpConfig,
+      paymentConfig: requestedPaymentConfig,
       interactiveTriggers: requestedInteractiveTriggers
     } = req.body;
     const tenant = req.tenant;
@@ -343,6 +344,7 @@ exports.createBot = async (req, res, next) => {
       ...(requestedLeadConfig ? { leadConfig: requestedLeadConfig } : {}),
       ...(requestedLiveCommerceConfig ? { liveCommerceConfig: requestedLiveCommerceConfig } : {}),
       ...(requestedFollowUpConfig ? { followUpConfig: requestedFollowUpConfig } : {}),
+      ...(requestedPaymentConfig ? { paymentConfig: requestedPaymentConfig } : {}),
       ...(Array.isArray(requestedInteractiveTriggers) ? { interactiveTriggers: requestedInteractiveTriggers } : {}),
       systemPrompt: resolvedAiEnabled ? (systemPrompt || '') : '',
       avatarUrl: avatarUrl || '/images/scrapy.png',
@@ -487,6 +489,7 @@ exports.updateBot = async (req, res, next) => {
       'followUpConfig',
       'leadConfig',
       'liveCommerceConfig',
+      'paymentConfig',
       'interactiveTriggers'
     ];
     for (const field of preservedFields) {
