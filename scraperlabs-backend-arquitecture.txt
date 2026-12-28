@@ -99,13 +99,27 @@ ARQUITECTURA DE AGENTES CONVERSACIONALES Y BOTS MULTI-TENANT (OFERTY & SCRAPERLA
  [oferty-backend / Proxy]
           │
           ▼ (POST /api/chat/message -> botId: "oferty")
- [ScraperLabs AgentOrchestratorService]
+ [ScraperLabs AgentOrchestratorService (~180 líneas — Orquestador Puro)]
           │
-          ├──> [Guardrail & Triage Agent]
-          │     ├── Consulta Capciosa / Fuera de tema / Jailbreak ────> [RESTRICTED_QUERY: Bloqueo Inmediato]
-          │     └── Consulta de Producto o Comparador Oferty ───────> [Knowledge Agent / RAG con Tiendas Colombia]
+          ├──> [BotConfigResolver + botTemplates.js]
+          │     └── Resuelve capabilities, template, restrictedReply, sugerencias y triggers interactivos desde DynamoDB
           │
-          └──> DynamoDB (ScraperLab-Bots, ScraperLab-BotKnowledge, ScraperLab-ChatSessions)
+          ├──> [SessionLifecycle] (Sesión DynamoDB, Hidratación, Human Takeover, FollowUp)
+          │
+          ├──> [OrderFlowService] (Flujo híbrido determinista 0-tokens para bots con capability `catalog`)
+          │
+          ├──> [IntentRouter] (Guardrails + Atajos 0-tokens + Prompt composicional por `capabilities`)
+          │
+          ├──> [IntentRegistry -> orchestrator/handlers/*]
+          │     ├── RESTRICTED       ──> restrictedHandler
+          │     ├── WHATSAPP         ──> whatsappHandoffHandler
+          │     ├── BOOKING          ──> bookingHandler (BookingService)
+          │     ├── CATALOG / ORDER  ──> catalogHandler (CatalogService + OrderFlowService.checkBusinessHours)
+          │     ├── PRODUCT / GIFT   ──> liveCommerceHandler (HunterService declarativo, sin keys quemadas)
+          │     ├── LEAD             ──> leadHandler
+          │     └── INFO / GREETING  ──> knowledgeHandler (BotTrainingService RAG)
+          │
+          └──> DynamoDB (ScraperLab-Bots, ScraperLab-BotKnowledge, ScraperLab-ChatSessions, ScraperLab-BotRecords)
 
 ================================================================================
 PLATAFORMA CENTRALIZADA DE ANALÍTICA MULTI-TENANT & CONTROL DINÁMICO DE MÓDULOS

@@ -2,7 +2,8 @@ scraperlab-backend/
 ├── src/
 │   ├── config/
 │   │   ├── database.js                 (Configuración DynamoDB: Providers, Domains, Pipelines, Nodes, etc.)
-│   │   └── plans.js                    (Catálogo declarativo de planes, cuotas y capacidades por usuario)
+│   │   ├── plans.js                    (Catálogo declarativo de planes, cuotas y capacidades por usuario)
+│   │   └── botTemplates.js             (Plantillas declarativas por vertical: ecommerce, distributor, restaurant, barbershop, live_commerce, lead_sales)
 │   ├── handlers/
 │   │   ├── analytics.js                (Telemetría /track y dashboard de analítica multi-tenant)
 │   │   ├── aiUsage.js                  (Dashboard de consumo exacto de tokens y costos estimados de IA)
@@ -23,7 +24,25 @@ scraperlab-backend/
 │   │   └── process.js                  (Logs y estadísticas de ejecuciones)
 │   ├── services/
 │   │   ├── AnalyticsService.js         (Motor de analítica multi-tenant, deduplicación y agregación atómica)
-│   │   ├── AgentOrchestratorService.js (Orquestador multi-agente: Router, RAG, Lead Qualifier, Handoff)
+│   │   ├── AgentOrchestratorService.js (Orquestador puro multi-agente ~180 líneas, sin ramas por botId)
+│   │   ├── orchestrator/
+│   │   │   ├── BotConfigResolver.js    (Resolución declarativa de bot, capabilities, templates, sugerencias y triggers interactivos)
+│   │   │   ├── SessionLifecycle.js     (Sesiones DynamoDB, hidratación, Human Takeover, persistencia y FollowUp)
+│   │   │   ├── IntentRouter.js         (Guardrails deterministas, atajos 0-tokens y clasificador composicional por capabilities)
+│   │   │   ├── IntentRegistry.js       (Registro central de handlers por intención y validación de capabilities)
+│   │   │   └── handlers/
+│   │   │       ├── flowOnlyHandler.js       (Modo sin IA aiEnabled=false: FAQs, servicios y botones rápidos)
+│   │   │       ├── restrictedHandler.js     (Bloqueo determinista de guardrails con restrictedReply declarativo)
+│   │   │       ├── whatsappHandoffHandler.js (Escalación a humano/WhatsApp y alerta deduplicada)
+│   │   │       ├── bookingHandler.js        (Citas multi-slot, cancelación, reprogramación y borrador persistente)
+│   │   │       ├── catalogHandler.js        (Catálogo, carrito multi-producto y pedidos asistidos por IA)
+│   │   │       ├── leadHandler.js           (Captura/calificación de leads y alerta deduplicada por fingerprint)
+│   │   │       ├── knowledgeHandler.js      (RAG con BotTrainingService y saludos deterministas declarativos)
+│   │   │       └── liveCommerceHandler.js   (Búsqueda live multi-tienda vía HunterService y Gift Advisor)
+│   │   ├── OrderFlowService.js         (Motor determinista 0-tokens de pedidos guiados para bots con capability catalog)
+│   │   ├── BookingService.js           (Lógica de agenda, festivos Colombia y reservas atómicas multi-slot)
+│   │   ├── CatalogService.js           (Adaptador unificado de catálogo interno BotRecords / externo y órdenes)
+│   │   ├── FollowUpService.js          (Seguimiento automático de flujos abandonados y re-engagement WhatsApp)
 │   │   ├── WhatsAppService.js          (Servicio de integración WhatsApp Cloud API de Meta multi-empresa y perfil)
 │   │   ├── S3MediaService.js           (Gestión de avatares de bots en S3 bajo media.influenty.com/scraperlabs/bots/)
 │   │   ├── EmailService.js             (Email Hub Multi-Marca para Oferty, Influenty y ScraperLabs con supresión y fallback)

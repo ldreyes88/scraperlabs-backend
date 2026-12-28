@@ -2,7 +2,7 @@
 /**
  * Plantillas reutilizables y declarativas para bots modulares.
  * Permiten compartir comportamiento, vocabulario y valores por defecto por vertical
- * sin hardcodear lógica por botId.
+ * sin hardcodear lógica por botId en el motor de orquestación.
  */
 const BOT_TEMPLATES = {
   ecommerce: {
@@ -18,7 +18,15 @@ const BOT_TEMPLATES = {
     dispatchLabel: 'despacho',
     confirmClosing: 'Nuestro equipo ya recibió tu pedido y coordinará tu entrega 📦. ¡Gracias por tu compra!',
     skipStockDeduction: false,
-    defaultDeliveryEta: '1 a 3 días hábiles'
+    defaultDeliveryEta: '1 a 3 días hábiles',
+    restrictedReplyTemplate:
+      'Como asistente oficial de {{botName}}, únicamente puedo ayudarte con consultas sobre nuestro catálogo, precios y pedidos. ¿Qué producto estás buscando hoy?',
+    defaultSuggestions: [
+      'Ver catálogo y precios',
+      'Hacer un pedido',
+      'Hablar con un asesor'
+    ],
+    suggestionsByIntent: {}
   },
   distributor: {
     id: 'distributor',
@@ -33,7 +41,15 @@ const BOT_TEMPLATES = {
     dispatchLabel: 'asesor de despacho',
     confirmClosing: 'Tu pedido ya fue enviado a nuestro asesor de despacho 🌿. ¡Gracias por tu compra!',
     skipStockDeduction: true,
-    defaultDeliveryEta: '1 a 3 días hábiles a toda Colombia'
+    defaultDeliveryEta: '1 a 3 días hábiles a toda Colombia',
+    restrictedReplyTemplate:
+      'Como asistente oficial de {{botName}}, únicamente puedo ayudarte con información de nuestros productos, precios y pedidos. ¿En qué producto te puedo orientar?',
+    defaultSuggestions: [
+      'Ver catálogo y precios',
+      'Hacer un pedido',
+      'Hablar con un asesor'
+    ],
+    suggestionsByIntent: {}
   },
   restaurant: {
     id: 'restaurant',
@@ -48,7 +64,15 @@ const BOT_TEMPLATES = {
     dispatchLabel: 'cocina/despacho',
     confirmClosing: 'Tu pedido ya pasó a cocina/despacho 🔥. ¡Gracias por tu compra!',
     skipStockDeduction: true,
-    defaultDeliveryEta: '30 a 45 min'
+    defaultDeliveryEta: '30 a 45 min',
+    restrictedReplyTemplate:
+      'Como asistente oficial de {{botName}}, únicamente puedo ayudarte con nuestro menú, precios, horarios y pedidos. ¿Qué te gustaría ordenar hoy?',
+    defaultSuggestions: [
+      'Ver menú y precios',
+      'Hacer un pedido',
+      'Consultar horario'
+    ],
+    suggestionsByIntent: {}
   },
   barbershop: {
     id: 'barbershop',
@@ -63,22 +87,245 @@ const BOT_TEMPLATES = {
     dispatchLabel: 'recepción',
     confirmClosing: 'Tu cita quedó confirmada.',
     skipStockDeduction: true,
-    defaultDeliveryEta: ''
+    defaultDeliveryEta: '',
+    restrictedReplyTemplate:
+      'Como asistente oficial de {{botName}}, únicamente puedo ayudarte con nuestros servicios, disponibilidad y agendamiento de citas. ¿Para qué día deseas agendar?',
+    defaultSuggestions: [
+      'Ver servicios y precios',
+      'Agendar una cita',
+      'Cambiar o cancelar cita'
+    ],
+    suggestionsByIntent: {}
+  },
+  live_commerce: {
+    id: 'live_commerce',
+    label: 'Comparador de Precios & Asesor de Regalos',
+    description: 'Búsqueda multi-tienda en tiempo real vía HunterService y asesoría personalizada de regalos.',
+    defaultCapabilities: ['live_price_compare', 'gift_advisor'],
+    catalogLabel: 'ofertas',
+    catalogTitle: 'Ofertas',
+    itemLabel: 'producto',
+    itemPlural: 'productos',
+    pickupLabel: 'En tienda',
+    dispatchLabel: 'tienda',
+    confirmClosing: '',
+    skipStockDeduction: true,
+    defaultDeliveryEta: '',
+    liveMarketplaces: ['exito', 'alkosto'],
+    restrictedReplyTemplate:
+      'Como asistente de {{botName}}, únicamente puedo responder preguntas sobre productos, mejores precios, ofertas y el funcionamiento de nuestra plataforma. ¿Hay algún producto o precio que desees consultar?',
+    defaultSuggestions: [
+      '¿Qué celular tiene mejor descuento?',
+      '¿Cómo compara tiendas {{botName}}?',
+      'Comparar precios de televisores',
+      'Buscar un regalo'
+    ],
+    suggestionsByIntent: {
+      GIFT_ADVICE: [
+        'Amigo secreto hasta $50.000',
+        'Regalo tecnológico para novio',
+        'Kit de café o cocina para mamá',
+        'Opciones hasta $150.000'
+      ]
+    }
+  },
+  lead_sales: {
+    id: 'lead_sales',
+    label: 'Comercial / Captura de Leads B2B',
+    description: 'Asistente consultivo con base de conocimiento RAG, calificación de leads y alertas comerciales.',
+    defaultCapabilities: ['lead_capture'],
+    catalogLabel: 'servicios',
+    catalogTitle: 'Servicios',
+    itemLabel: 'solución',
+    itemPlural: 'soluciones',
+    pickupLabel: 'En línea',
+    dispatchLabel: 'equipo comercial',
+    confirmClosing: 'Nuestro equipo comercial recibió tus datos y te contactará pronto.',
+    skipStockDeduction: true,
+    defaultDeliveryEta: '',
+    whatsappFormatHint:
+      'Si muestra interés en cotizar, pídele sus datos (nombre, empresa/proyecto, sitio web objetivo y correo) para que nuestro equipo le prepare una propuesta.',
+    restrictedReplyTemplate:
+      'Como asistente oficial de {{botName}}, mi función exclusiva es brindarte información sobre nuestras soluciones y ayudarte a cotizar o estructurar tu proyecto. Por políticas de uso y seguridad, no respondo consultas de cultura general, tareas ni compartimos detalles técnicos internos. ¿Tienes algún proyecto en mente que desees cotizar?',
+    defaultSuggestions: [
+      '¿Qué servicios ofrecen?',
+      'Cotizar un proyecto',
+      'Hablar con un asesor'
+    ],
+    suggestionsByIntent: {
+      LEAD: [
+        'Hablar por WhatsApp',
+        'Ver modelos de precios',
+        '¿Cómo funciona el servicio?'
+      ],
+      WHATSAPP: [
+        '¿Qué servicios ofrecen?',
+        'Cotizar un proyecto',
+        'Ver casos de éxito'
+      ]
+    }
   }
 };
 
-function resolveBotTemplate(bot = {}) {
-  const rawTemplate = String(bot?.template || '').trim().toLowerCase();
-  const commerceCfg = bot?.commerceConfig || {};
+/**
+ * Puentes de compatibilidad para bots históricos mientras sus campos declarativos
+ * (capabilities, greetingConfig, interactiveTriggers) se sincronizan en ScraperLab-Bots.
+ * Cualquier campo presente en DynamoDB tiene prioridad absoluta sobre estos defaults.
+ */
+const LEGACY_BOT_PROFILES = {
+  oferty: {
+    template: 'live_commerce',
+    defaultCapabilities: ['live_price_compare', 'gift_advisor'],
+    fallbackBot: {
+      botId: 'oferty',
+      name: 'Oferty',
+      clientId: 'oferty',
+      template: 'live_commerce',
+      capabilities: ['live_price_compare', 'gift_advisor'],
+      avatarUrl: '/images/logo-oferty.png',
+      branding: {
+        primaryColor: '#4f46e5',
+        secondaryColor: '#f97316',
+        bubbleText: '¡Hola! Pregúntale a Oferty',
+        welcomeMessage:
+          '¡Hola! Soy Oferty, tu asistente de compras inteligentes 🛍️\n\nPuedo ayudarte a encontrar los mejores precios, comparar productos entre tiendas como Falabella, Mercado Libre, Éxito y Alkosto, o explicarte cómo funciona nuestra plataforma.\n\n¿Qué producto estás buscando hoy?',
+        quickSuggestions: [
+          '¿Qué celular tiene mejor descuento?',
+          '¿Cómo compara tiendas Oferty?',
+          'Comparar precios de televisores',
+          '¿Qué tiendas monitorea Oferty?'
+        ]
+      },
+      channels: {
+        web: { enabled: true, allowedDomains: ['*'] },
+        whatsapp: { enabled: true, phoneNumber: '573053206465' }
+      }
+    }
+  },
+  scrapy: {
+    template: 'lead_sales',
+    defaultCapabilities: ['lead_capture'],
+    whatsappFirstGreeting: {
+      textTemplate:
+        '¡Hola{{firstName}}! Soy *{{botName}}*, el asistente oficial de *ScraperLabs* 🤖\n\nPuedo contarte sobre nuestra infraestructura de web scraping, monitoreo de precios en marketplaces, extracción de SECOP II, agentes de IA o ayudarte a cotizar un proyecto a medida.\n\n¿En qué te puedo colaborar hoy?',
+      interactiveOptions: {
+        type: 'buttons',
+        buttonLabel: 'Opciones',
+        items: [
+          { id: 'scrapy_services', title: 'Ver servicios', value: '¿Qué servicios ofrecen?' },
+          { id: 'scrapy_quote', title: 'Cotizar proyecto', value: 'Quiero cotizar un proyecto' }
+        ]
+      }
+    },
+    interactiveTriggers: [
+      {
+        matchAny: [
+          'tipo de negocio',
+          'agentes-ia/citas',
+          'agentes-ia/pedidos',
+          'plan negocio pro',
+          'plan starter'
+        ],
+        excludeAny: [
+          'correo electrónico',
+          'tu correo',
+          'compartes tu correo'
+        ],
+        skipIfLeadField: 'company',
+        oncePerSession: true,
+        interactiveOptions: {
+          type: 'list',
+          buttonLabel: 'Elegir mi negocio',
+          sectionTitle: 'Tipo de negocio',
+          items: [
+            {
+              id: 'biz_barberia',
+              title: 'Barbería / Peluquería',
+              description: 'Agenda multi-barbero, almuerzos y festivos',
+              value: 'Tengo una barbería o peluquería y quiero el Agente IA de citas'
+            },
+            {
+              id: 'biz_salud',
+              title: 'Odontología / Médico',
+              description: 'Citas con especialistas, cambios y cancelación',
+              value: 'Tengo un consultorio odontológico o médico y quiero el Agente IA'
+            },
+            {
+              id: 'biz_spa',
+              title: 'Spa / Estética',
+              description: 'Reservas por terapeuta y recordatorios 12h',
+              value: 'Tengo un spa o centro de estética y quiero el Agente IA de citas'
+            },
+            {
+              id: 'biz_tienda',
+              title: 'Tienda / Catálogo',
+              description: 'Catálogo con stock, CSV y pedidos por WhatsApp',
+              value: 'Tengo una tienda y quiero un Agente IA con catálogo y stock'
+            },
+            {
+              id: 'biz_scraping',
+              title: 'Web Scraping / Otro',
+              description: 'Monitoreo de precios, SECOP II o a medida',
+              value: 'Quiero cotizar un proyecto de web scraping o automatización'
+            }
+          ]
+        }
+      }
+    ],
+    fallbackBot: {
+      botId: 'scrapy',
+      name: 'Scrapy',
+      clientId: 'scraperlabs',
+      template: 'lead_sales',
+      capabilities: ['lead_capture'],
+      hideArchitecture: true,
+      restrictOffTopic: true,
+      channels: {
+        whatsapp: {
+          enabled: true,
+          phoneNumber: '573219662703',
+          humanSupportNumber: '573188793159',
+          agentPhoneNumber: '573188793159',
+          leadNotificationNumber: '573188793159',
+          notifyLeads: true
+        }
+      }
+    }
+  }
+};
 
-  // Si explícitamente es distributor o restaurant, usarlo; si es ecommerce pero tiene restaurantMode activo
-  // y no es distributor, respetar compatibilidad hacia atrás con restaurant.
-  let key = BOT_TEMPLATES[rawTemplate] ? rawTemplate : 'ecommerce';
-  if (key === 'ecommerce' && commerceCfg.restaurantMode && !commerceCfg.skipStockDeduction) {
-    key = 'restaurant';
+function inferTemplateKey(bot = {}) {
+  const rawTemplate = String(bot?.template || '').trim().toLowerCase();
+  if (BOT_TEMPLATES[rawTemplate]) {
+    const commerceCfg = bot?.commerceConfig || {};
+    if (rawTemplate === 'ecommerce' && commerceCfg.restaurantMode && !commerceCfg.skipStockDeduction) {
+      return 'restaurant';
+    }
+    return rawTemplate;
   }
 
+  const caps = Array.isArray(bot?.capabilities) ? bot.capabilities : [];
+  const commerceCfg = bot?.commerceConfig || {};
+
+  if (caps.includes('catalog')) {
+    return commerceCfg.restaurantMode && !commerceCfg.skipStockDeduction ? 'restaurant' : 'ecommerce';
+  }
+  if (caps.includes('appointments')) return 'barbershop';
+  if (caps.includes('live_price_compare') || caps.includes('gift_advisor')) return 'live_commerce';
+  if (caps.includes('lead_capture')) return 'lead_sales';
+
+  const legacyKey = LEGACY_BOT_PROFILES[bot?.botId]?.template || LEGACY_BOT_PROFILES[bot?.clientId]?.template;
+  if (legacyKey && BOT_TEMPLATES[legacyKey]) return legacyKey;
+
+  if (commerceCfg.restaurantMode) return 'restaurant';
+  return 'ecommerce';
+}
+
+function resolveBotTemplate(bot = {}) {
+  const commerceCfg = bot?.commerceConfig || {};
+  const key = inferTemplateKey(bot);
   const tpl = BOT_TEMPLATES[key] || BOT_TEMPLATES.ecommerce;
+
   const skipStockDeduction =
     commerceCfg.skipStockDeduction !== undefined
       ? Boolean(commerceCfg.skipStockDeduction)
@@ -95,5 +342,6 @@ function resolveBotTemplate(bot = {}) {
 
 module.exports = {
   BOT_TEMPLATES,
+  LEGACY_BOT_PROFILES,
   resolveBotTemplate
 };
