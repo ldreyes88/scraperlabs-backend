@@ -36,9 +36,14 @@ const TECH_KEYWORDS = [
   'microfono', 'micrófono', 'mic', 'parlante', 'altavoz', 'camara', 'cámara', 'drone', 'dji'
 ];
 
+const MAX_REASONABLE_PRICE = 1_000_000_000; // 1.000 millones COP (descarta concatenaciones absurdas de dígitos)
+
 function toSafeNumber(val, fallback = 0) {
   const n = Number(val);
-  return Number.isFinite(n) ? n : fallback;
+  if (!Number.isFinite(n) || Math.abs(n) > MAX_REASONABLE_PRICE || !Number.isSafeInteger(Math.round(n))) {
+    return fallback;
+  }
+  return n;
 }
 
 async function fetchVtexCandidates(marketCfg, searchTerms, query, limit) {
