@@ -1,12 +1,13 @@
 // src/services/orchestrator/IntentRouter.js
 /**
  * Router Agent declarativo:
- * 1. Guardrails deterministas de latencia cero (seguridad, off-topic y escalación humana)
- * 2. Atajos deterministas de 0 tokens (saludos simples y confirmaciones de borradores activos)
- * 3. Clasificador LLM composicional construido dinámicamente según `botConfig.capabilities`
+ * 1. Guardrails deterministas de latencia cero (configurables vía `aiConfig.guardrails`)
+ * 2. Atajos deterministas de 0 tokens (saludos simples, `pendingBooking` y carrito unificado `CartStateService`)
+ * 3. Clasificador LLM composicional vía `AgentAIClient` (multi-proveedor y modelo configurable)
  */
-const AIService = require('../AIService');
+const AgentAIClient = require('./AgentAIClient');
 const BotConfigResolver = require('./BotConfigResolver');
+const CartStateService = require('./CartStateService');
 const { nowColombiaISO } = require('../../utils/time');
 const { compressHistory } = require('../../utils/promptCompressor');
 
@@ -52,10 +53,12 @@ const SIMPLE_GREETING_RE =
 
 class IntentRouter {
   /**
-   * Construye el prompt de clasificación dinámicamente a partir de las capabilities activas del bot.
+   * Construye el prompt de clasificación dinámicamente a partir de `botConfig.capabilities`
+   * y `botConfig.commerceProfile`.
    */
   static buildCompositionalPrompt({ message, history, botConfig, session, todayColombia }) {
-    const { bot, capabilities } = botConfig;
+    const { bot, capabilities, commerceProfile } = botConfig;
+    const opCfg = AgentAIClient.getOperationConfig(botConfig, 'router');
     const hasAppointments = BotConfigResolver.hasCapability(botConfig, 'appointments');
     const hasCatalog = BotConfigResolver.hasCapability(botConfig, 'catalog');
     const hasGiftAdvisor = BotConfigResolver.hasCapability(botConfig, 'gift_advisor');
@@ -63,7 +66,7 @@ class IntentRouter {
     const hasLeadCapture = BotConfigResolver.hasCapability(botConfig, 'lead_capture');
 
     const pendingBooking = session?.metadata?.pendingBooking || null;
-    const pendingOrder = session?.metadata?.pendingOrder || null;
+    const cartState = hasCatalog ? CartStateService.load(session) : null;
 
     const contextBlocks = [];
     if (hasAppointments || hasCatalog) {
@@ -83,8 +86,15 @@ class IntentRouter {
         contextBlocks.push(`Borrador de cita en curso en esta sesión: ${JSON.stringify(pendingBooking)}`);
       }
     }
-    if (hasCatalog && pendingOrder?.items?.length > 0) {
-      contextBlocks.push(`Carrito/pedido en curso en esta sesión: ${JSON.stringify(pendingOrder)}`);
+    if (hasCatalog && cartState?.items?.length > 0) {
+      contextBlocks.push(
+        `Carrito/pedido en curso en esta sesión: ${JSON.stringify({
+          items: cartState.items,
+          deliveryMode: cartState.deliveryMode,
+          address: cartState.address,
+          paymentMethod: cartState.paymentMethod
+        })}`
+      );
     }
 
     const categories = [];
@@ -131,6 +141,11 @@ class IntentRouter {
     }
 
     if (hasCatalog) {
+      const deliveryIds = (commerceProfile?.deliveryModes || []).map((m) => `"${m.id}"`).join(' o ') || '"domicilio" o "retiro"';
+      const paymentIds =
+        (commerceProfile?.paymentMethods || []).map((m) => `"${m.id}"`).join(', ') ||
+        '"contra_entrega", "nequi"';
+
       categories.push(
         '"CATALOG": Si el cliente pregunta por productos, menú, catálogo, precios, disponibilidad o stock.',
         '"ORDER": Si el cliente quiere comprar/pedir uno o varios productos, agrega o quita ítems del carrito, indica cantidad, notas ("sin cebolla", "mitad y mitad"), dirección de entrega, retiro en tienda, medio de pago o confirma/vacía su pedido.'
@@ -139,8 +154,8 @@ class IntentRouter {
       extractionRules.push(
         '- Si el cliente pide uno o varios productos, llena "items" como array de objetos [{"productName": "...", "sku": null, "quantity": 1, "notes": null}].',
         '- En "cartAction" usa "clear" si pide vaciar/cancelar el carrito, "confirm" si confirma el pedido, "add" si agrega productos, o null.',
-        '- En "deliveryMode" usa "domicilio" o "retiro".',
-        '- En "paymentMethod" usa "contra_entrega", "nequi", "daviplata", "transferencia" o "tarjeta".'
+        `- En "deliveryMode" usa uno de los IDs habilitados: ${deliveryIds}.`,
+        `- En "paymentMethod" usa uno de los IDs habilitados: ${paymentIds}.`
       );
       Object.assign(entityFields, {
         query: null,
@@ -185,7 +200,6 @@ class IntentRouter {
       });
     }
 
-    // Categorías universales presentes en todos los bots
     categories.push(
       '"INFO": Preguntas informativas legítimas sobre el negocio, servicios, plataforma, ubicación, horarios de atención, medios de pago o políticas.',
       '"GREETING": Saludo cordial simple sin consulta ni solicitud específica (ej: "hola", "buenos días").',
@@ -202,7 +216,7 @@ class IntentRouter {
 ${contextBlocks.join('\n')}
 
 Historial reciente:
-${compressHistory(history, { maxMessages: 4, maxCharsPerMsg: 180 })}
+${compressHistory(history, { maxMessages: opCfg.historyWindow || 4, maxCharsPerMsg: 180 })}
 
 Último mensaje del usuario: "${message}"
 
@@ -223,18 +237,33 @@ OPTIMIZACIÓN DE SALIDA: En "entities" incluye ÚNICAMENTE las llaves con valor 
    * Clasifica la intención y extrae entidades del mensaje.
    */
   static async routeIntent(message, history = [], botConfig, mode = null, session = null) {
-    const { bot } = botConfig;
-    const hideArchitecture = bot.hideArchitecture !== false;
-    const restrictOffTopic = bot.restrictOffTopic !== false;
+    const { bot, commerceProfile } = botConfig;
+    const guardrails = botConfig.aiConfig?.guardrails || {
+      hideArchitecture: bot.hideArchitecture !== false,
+      restrictOffTopic: bot.restrictOffTopic !== false,
+      allowEscalationOnFrustration: true,
+      extraBlockedPatterns: [],
+      extraEscalationPatterns: []
+    };
+
     const cleanMsg = String(message || '').toLowerCase().trim();
 
-    // 1. Guardrails deterministas de latencia cero
+    // 1. Guardrails deterministas de latencia cero (base + patrones declarativos por bot)
     const isJailbreak = JAILBREAK_PATTERNS.some((p) => cleanMsg.includes(p));
     const isArchitectureProbe = ARCHITECTURE_PROBE_PATTERNS.some((p) => cleanMsg.includes(p));
     const isOffTopic = OFF_TOPIC_PATTERNS.some((p) => cleanMsg.includes(p));
-    const isFrustratedOrHumanRequest = FRUSTRATION_AND_HUMAN_PATTERNS.some((p) => cleanMsg.includes(p));
+    const isCustomBlocked = (guardrails.extraBlockedPatterns || []).some((p) => cleanMsg.includes(p));
+    const isFrustratedOrHumanRequest =
+      guardrails.allowEscalationOnFrustration !== false &&
+      (FRUSTRATION_AND_HUMAN_PATTERNS.some((p) => cleanMsg.includes(p)) ||
+        (guardrails.extraEscalationPatterns || []).some((p) => cleanMsg.includes(p)));
 
-    if (isJailbreak || (hideArchitecture && isArchitectureProbe) || (restrictOffTopic && isOffTopic)) {
+    if (
+      isJailbreak ||
+      isCustomBlocked ||
+      (guardrails.hideArchitecture && isArchitectureProbe) ||
+      (guardrails.restrictOffTopic && isOffTopic)
+    ) {
       console.log(`[IntentRouter] Guardrail rápido activado para bot ${bot.botId}: regla de seguridad o fuera de contexto detectada`);
       return { intent: 'RESTRICTED', confidence: 1.0, entities: {} };
     }
@@ -252,12 +281,12 @@ OPTIMIZACIÓN DE SALIDA: En "entities" incluye ÚNICAMENTE las llaves con valor 
     const hasAppointments = BotConfigResolver.hasCapability(botConfig, 'appointments');
     const hasCatalog = BotConfigResolver.hasCapability(botConfig, 'catalog');
     const pendingBooking = session?.metadata?.pendingBooking || null;
-    const pendingOrder = session?.metadata?.pendingOrder || null;
+    const cartState = hasCatalog ? CartStateService.load(session) : null;
 
     const isShortAffirmative = SHORT_AFFIRMATIVE_RE.test(cleanMsg);
     const isSimpleGreeting = SIMPLE_GREETING_RE.test(cleanMsg);
 
-    if (isSimpleGreeting && !pendingBooking && !(pendingOrder?.items?.length > 0)) {
+    if (isSimpleGreeting && !pendingBooking && !(cartState?.items?.length > 0)) {
       return { intent: 'GREETING', confidence: 1.0, entities: {} };
     }
 
@@ -278,29 +307,29 @@ OPTIMIZACIÓN DE SALIDA: En "entities" incluye ÚNICAMENTE las llaves con valor 
       };
     }
 
-    if (
-      hasCatalog &&
-      Array.isArray(pendingOrder?.items) &&
-      pendingOrder.items.length > 0 &&
-      pendingOrder.deliveryMode &&
-      (pendingOrder.deliveryMode === 'retiro' || Boolean(pendingOrder.address)) &&
-      isShortAffirmative
-    ) {
-      return {
-        intent: 'ORDER',
-        confidence: 1.0,
-        entities: {
-          cartAction: 'confirm',
-          deliveryMode: pendingOrder.deliveryMode,
-          paymentMethod: pendingOrder.paymentMethod || null,
-          address: pendingOrder.address || null,
-          customerName: pendingOrder.customerName || null,
-          confirmAction: true
-        }
-      };
+    if (hasCatalog && cartState?.items?.length > 0 && isShortAffirmative) {
+      const deliveryObj = CartStateService.resolveDeliveryMode(commerceProfile, cartState.deliveryMode);
+      const deliverySatisfied =
+        (commerceProfile?.deliveryModes?.length || 0) === 0 ||
+        (Boolean(deliveryObj) && (!deliveryObj.requiresAddress || Boolean(cartState.address)));
+
+      if (deliverySatisfied) {
+        return {
+          intent: 'ORDER',
+          confidence: 1.0,
+          entities: {
+            cartAction: 'confirm',
+            deliveryMode: cartState.deliveryMode || null,
+            paymentMethod: cartState.paymentMethod || null,
+            address: cartState.address || null,
+            customerName: cartState.customerName || null,
+            confirmAction: true
+          }
+        };
+      }
     }
 
-    // 3. Clasificador LLM composicional
+    // 3. Clasificador LLM composicional vía AgentAIClient
     const todayColombia = nowColombiaISO().slice(0, 10);
     const prompt = this.buildCompositionalPrompt({
       message,
@@ -313,22 +342,13 @@ OPTIMIZACIÓN DE SALIDA: En "entities" incluye ÚNICAMENTE las llaves con valor 
     const fallbackIntent = BotConfigResolver.hasCapability(botConfig, 'live_price_compare') ? 'PRODUCT' : 'INFO';
 
     try {
-      const result = await AIService.generateJSON(
+      const result = await AgentAIClient.generateJSON({
+        botConfig,
+        operation: 'router',
         prompt,
-        'gemini-flash-lite-latest',
-        {
-          temperature: 0.1,
-          max_output_tokens: 256
-        },
-        {
-          clientId: bot?.clientId || 'scraperlabs',
-          userId: session?.metadata?.userId || 'system',
-          resourceType: 'agent',
-          resourceId: bot?.botId || 'bot',
-          resourceName: bot?.name || bot?.botId || 'Agente',
-          operation: 'triage_router'
-        }
-      );
+        userId: session?.metadata?.userId || 'system',
+        resourceType: 'agent'
+      });
       return result || { intent: fallbackIntent, confidence: 0.5, entities: {} };
     } catch (err) {
       console.warn('[IntentRouter] Error al clasificar intención, fallback seguro:', err.message);

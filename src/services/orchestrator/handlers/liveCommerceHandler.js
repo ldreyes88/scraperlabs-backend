@@ -4,7 +4,7 @@
  * Delega la búsqueda multi-tienda a `HunterService` (conectores declarativos en `ScraperLab-Domains`)
  * sin hardcodear credenciales ni endpoints de tiendas en el orquestador.
  */
-const AIService = require('../../AIService');
+const AgentAIClient = require('../AgentAIClient');
 const BotTrainingService = require('../../BotTrainingService');
 const HunterService = require('../../hunter/HunterService');
 const { generateKnowledgeResponse } = require('./knowledgeHandler');
@@ -149,14 +149,16 @@ async function handleLiveProductSearch({ botConfig, message, history = [], entit
 async function handleGiftAdvisor({ botConfig, message, history = [], entities = {}, channel = 'web' }) {
   const { bot, liveMarketplaces } = botConfig;
   const botName = bot?.name || 'Asistente de Compras';
+  const opCfg = AgentAIClient.getOperationConfig(botConfig, 'gift_advisor');
+  const styleDirectives = AgentAIClient.buildStyleDirectives(botConfig);
 
   const prompt = `Eres el Asesor Experto en Regalos de ${botName} en Colombia (Asistente de Regalos, Detalles y Amigo Secreto).
-Tu misión es recomendar los mejores regalos o detalles para cualquier ocasión (amigo secreto, cumpleaños, detalles para parejas, familia, compañeros de trabajo).
+Tu misión es recomendar los mejores regalos o detalles para cualquier ocasión (amigo secreto, cumpleaños, detalles para parejas, familia, compañeros de trabajo).${styleDirectives}
 
 Información actual:
 Mensaje del usuario: "${message}"
 Historial:
-${(history || []).slice(-4).map((h) => `${h.role}: ${h.content}`).join('\n')}
+${(history || []).slice(-(opCfg.historyWindow || 4)).map((h) => `${h.role}: ${h.content}`).join('\n')}
 
 Entidades extraídas previamente:
 ${JSON.stringify(entities, null, 2)}
@@ -190,18 +192,12 @@ Responde ÚNICAMENTE en JSON con este formato:
   };
 
   try {
-    const aiResult = await AIService.generateJSON(
+    const aiResult = await AgentAIClient.generateJSON({
+      botConfig,
+      operation: 'gift_advisor',
       prompt,
-      'gemini-flash-lite-latest',
-      { temperature: 0.3 },
-      {
-        clientId: bot?.clientId || 'scraperlabs',
-        resourceType: 'agent',
-        resourceId: bot?.botId || 'bot',
-        resourceName: `${botName} Gift Advisor`,
-        operation: 'gift_advisor'
-      }
-    );
+      resourceType: 'agent'
+    });
 
     const searchQueries = Array.isArray(aiResult?.searchQueries) ? aiResult.searchQueries.slice(0, 3) : [];
     let giftProducts = [];

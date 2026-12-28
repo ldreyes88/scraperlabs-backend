@@ -1,119 +1,47 @@
 // src/services/OrderFlowService.js
-const CatalogService = require('./CatalogService');
-const ChatSessionRepository = require('../repositories/ChatSessionRepository');
-const { resolveBotTemplate } = require('../config/botTemplates');
-const { nowColombiaISO } = require('../utils/time');
-
-const formatCOP = (value = 0) => `$${(Number(value) || 0).toLocaleString('es-CO')}`;
-
-const normalizeText = (str = '') =>
-  String(str || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim();
-
-const PAYMENT_LABELS = {
-  contra_entrega: '💵 Contra entrega',
-  nequi: '💜 Transferencia Nequi',
-  daviplata: '❤️ Daviplata',
-  transferencia: '🏦 Transferencia',
-  tarjeta: '💳 Tarjeta / Datáfono'
-};
-
-const ORDER_STATUS_LABELS = {
-  pending: '⏳ Recibido (pendiente de preparación)',
-  preparing: '👨‍🍳 En preparación',
-  shipped: '🛵 En camino',
-  delivered: '✅ Entregado',
-  paid: '💳 Pagado',
-  cancelled: '❌ Cancelado'
-};
-
-const EMPTY_FLOW = () => ({
-  step: 'MENU',
-  pendingProduct: null,
-  cart: [],
-  deliveryMode: null,
-  address: '',
-  paymentMethod: '',
-  customerName: '',
-  notes: '',
-  lastOrderId: null,
-  catalogPage: 0
-});
-
 /**
  * Motor determinístico híbrido de pedidos (0ms / $0 tokens en pasos guiados)
- * reutilizable por CUALQUIER bot con capability `catalog` (WhatsApp Cloud API y Web).
- * Cualquier pregunta abierta devuelve `null` para delegar a la IA con contexto completo.
+ * 100% declarativo y compartido con el agente IA a través de `CartStateService`.
+ *
+ * Lee toda su configuración desde `bot.commerceConfig` / `bot.commerceConfig.orderFlow`:
+ * - Moneda y locale (`currency`, `locale`, `currencySymbol`)
+ * - Modalidades de entrega (`deliveryModes[]`) con tarifa y umbral de envío gratis
+ * - Medios de pago (`paymentMethods[]`) con etiquetas, keywords e instrucciones
+ * - Pasos de checkout ordenados (`checkoutSteps[]`: delivery, address, payment, notes, customerName, confirm)
+ * - Presets de cantidad (`quantityPresets[]`, `maxQuantity`, `unitLabel`/`unitPlural`)
+ * - Paginación y destacados (`catalogPicker`) y textos personalizables (`messages`)
  */
+const CatalogService = require('./CatalogService');
+const CartStateService = require('./orchestrator/CartStateService');
+const { resolveBotTemplate } = require('../config/botTemplates');
+
+const normalizeText = CartStateService.normalizeText;
+
 class OrderFlowService {
   static calcSubtotal(cart = []) {
-    return (cart || []).reduce(
-      (sum, item) => sum + (Number(item.unitPrice) || 0) * (Number(item.quantity) || 1),
-      0
-    );
+    return CartStateService.calcSubtotal(cart);
   }
 
-  static calcDeliveryFee(commerceCfg = {}, subtotal = 0, deliveryMode = 'domicilio') {
-    if (deliveryMode === 'retiro') return 0;
-    const freeMin = Number(commerceCfg.freeDeliveryMin) || 0;
-    const baseFee = Number(commerceCfg.deliveryFee) || 0;
-    if (freeMin > 0 && subtotal >= freeMin) return 0;
-    return baseFee;
+  static calcDeliveryFee(commerceCfgOrProfile = {}, subtotal = 0, deliveryMode = 'domicilio') {
+    return CartStateService.calcDeliveryFee(commerceCfgOrProfile, subtotal, deliveryMode);
   }
 
-  static formatCartLines(cart = []) {
-    return (cart || [])
-      .map(
-        (i) =>
-          `• ${i.quantity}x *${i.name}* — ${formatCOP((Number(i.unitPrice) || 0) * i.quantity)}${
-            i.notes ? ` _(${i.notes})_` : ''
-          }`
-      )
-      .join('\n');
+  static formatCartLines(cart = [], commerceProfile = null) {
+    return CartStateService.formatCartLines(cart, commerceProfile);
   }
 
   static checkBusinessHours(commerceCfg = {}) {
-    const bh = commerceCfg?.businessHours;
-    if (!bh || !bh.enabled) {
-      return { isOpen: true, scheduleLabel: '' };
-    }
-    const nowIso = nowColombiaISO();
-    const timePart = nowIso.slice(11, 16);
-    const dateObj = new Date(nowIso);
-    const dayKeys = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-    const todayKey = dayKeys[dateObj.getDay()];
-    const closedDays = Array.isArray(bh.closedDays) ? bh.closedDays : [];
-    const openTime = bh.openTime || '09:00';
-    const closeTime = bh.closeTime || '22:00';
-    const scheduleLabel = `${openTime} – ${closeTime}`;
-
-    if (closedDays.includes(todayKey)) {
-      return { isOpen: false, scheduleLabel, reason: 'Hoy el establecimiento se encuentra cerrado.' };
-    }
-
-    const isOpen =
-      closeTime >= openTime
-        ? timePart >= openTime && timePart <= closeTime
-        : timePart >= openTime || timePart <= closeTime;
-
-    return {
-      isOpen,
-      scheduleLabel,
-      reason: isOpen ? '' : `Nuestro horario de pedidos es de ${openTime} a ${closeTime} (hora Colombia).`
-    };
+    return CartStateService.checkBusinessHours(commerceCfg);
   }
 
-  static async saveFlow(sessionId, flow) {
-    if (!sessionId) return;
-    await ChatSessionRepository.updateMetadata(sessionId, { orderFlow: flow }).catch(() => {});
+  static resolveProfile(bot, botConfig = null) {
+    if (botConfig?.commerceProfile) return botConfig.commerceProfile;
+    const tpl = botConfig?.template || resolveBotTemplate(bot);
+    return CartStateService.buildCommerceProfile(bot, tpl);
   }
 
-  static buildMenuResponse(bot, flow, introOverride = null) {
-    const tpl = resolveBotTemplate(bot);
-    const cartCount = (flow.cart || []).reduce((s, i) => s + (Number(i.quantity) || 1), 0);
+  static buildMenuResponse(bot, flow, profile, tpl, introOverride = null) {
+    const cartCount = (flow.items || []).reduce((s, i) => s + (Number(i.quantity) || 1), 0);
     const items = [
       {
         id: 'ord:start',
@@ -123,8 +51,8 @@ class OrderFlowService {
       },
       {
         id: 'ord:catalog',
-        title: `📋 Ver ${tpl.catalogLabel} y precios`,
-        description: `Precios actualizados en COP`,
+        title: `📋 Ver ${tpl.catalogLabel} y precios`.slice(0, 24),
+        description: `Precios actualizados (${profile.currency})`,
         value: `Quiero ver el ${tpl.catalogLabel} y precios`
       }
     ];
@@ -132,8 +60,8 @@ class OrderFlowService {
     if (cartCount > 0) {
       items.push({
         id: 'ord:cart',
-        title: `🛍️ Ver carrito (${cartCount})`,
-        description: `Subtotal: ${formatCOP(this.calcSubtotal(flow.cart))}`,
+        title: `🛍️ Ver carrito (${cartCount})`.slice(0, 24),
+        description: `Subtotal: ${CartStateService.formatMoney(this.calcSubtotal(flow.items), profile)}`,
         value: 'Ver mi carrito'
       });
     }
@@ -149,6 +77,7 @@ class OrderFlowService {
 
     const content =
       introOverride ||
+      profile.messages?.welcome ||
       bot.branding?.welcomeMessage ||
       `¡Hola! Bienvenido a *${bot.name}* 👋\n\nUsa los botones para ver nuestro ${tpl.catalogLabel} o armar tu pedido en segundos, o escríbeme cualquier pregunta libre.`;
 
@@ -165,13 +94,17 @@ class OrderFlowService {
     };
   }
 
-  static selectChatProducts(allProducts = [], tpl) {
+  static selectChatProducts(allProducts = [], profile) {
     const available = (allProducts || []).filter(
-      (p) => tpl.skipStockDeduction || p.available || (Number(p.stock) || 0) > 0
+      (p) => profile.skipStockDeduction || p.available || (Number(p.stock) || 0) > 0
     );
-    const featured = available.filter((p) => Boolean(p.featured));
+    const featured = profile.catalogPicker.prioritizeFeatured
+      ? available.filter((p) => Boolean(p.featured))
+      : [];
     const list = (featured.length > 0 ? featured : available).sort(
-      (a, b) => (Number(b.priority) || 0) - (Number(a.priority) || 0) || String(a.name || '').localeCompare(String(b.name || ''))
+      (a, b) =>
+        (Number(b.priority) || 0) - (Number(a.priority) || 0) ||
+        String(a.name || '').localeCompare(String(b.name || ''))
     );
     return {
       list,
@@ -180,21 +113,23 @@ class OrderFlowService {
     };
   }
 
-  static async buildProductPickerResponse(bot, page = 0, introText = null) {
-    const tpl = resolveBotTemplate(bot);
-    const allProducts = await CatalogService.searchProductsForBot(bot, '', { limit: 60 });
-    const { list: available, isFilteredByFeatured } = this.selectChatProducts(allProducts, tpl);
+  static async buildProductPickerResponse(bot, profile, tpl, page = 0, introText = null) {
+    const allProducts = await CatalogService.searchProductsForBot(bot, '', {
+      limit: profile.catalogPicker.maxItems
+    });
+    const { list: available, isFilteredByFeatured } = this.selectChatProducts(allProducts, profile);
 
     if (available.length === 0) {
       return {
-        reply: `Aún no hay ${tpl.itemPlural} activos en el ${tpl.catalogLabel} de *${bot.name}*.`,
+        reply:
+          profile.messages?.emptyCatalog ||
+          `Aún no hay ${tpl.itemPlural} activos en el ${tpl.catalogLabel} de *${bot.name}*.`,
         action: 'ORDER_FLOW_EMPTY_CATALOG',
         actionData: {}
       };
     }
 
-    // Meta WhatsApp permite máx 10 filas por lista. Paginamos de a 9 + 1 botón de "Ver más / Anterior"
-    const pageSize = 9;
+    const pageSize = profile.catalogPicker.pageSize;
     const totalPages = Math.max(1, Math.ceil(available.length / pageSize));
     const safePage = Math.max(0, Math.min(page, totalPages - 1));
     const slice = available.slice(safePage * pageSize, (safePage + 1) * pageSize);
@@ -202,7 +137,7 @@ class OrderFlowService {
     const listItems = slice.map((p) => ({
       id: `ord:prod:${p.sku}`,
       title: String(p.name || p.sku).slice(0, 24),
-      description: `${p.priceFormatted || formatCOP(p.price)}${
+      description: `${p.priceFormatted || CartStateService.formatMoney(p.price, profile)}${
         p.description ? ` · ${String(p.description).slice(0, 44)}` : ''
       }`,
       value: `Elegir ${p.name}`
@@ -229,37 +164,47 @@ class OrderFlowService {
             totalPages > 1 ? ` (página ${safePage + 1}/${totalPages})` : ''
           }:`) + extraSearchHint,
       action: 'ORDER_FLOW_PICK_PRODUCT',
-      actionData: { step: 'PICK_PRODUCT', page: safePage, totalProducts: available.length, isFilteredByFeatured },
+      actionData: {
+        step: 'PICK_PRODUCT',
+        page: safePage,
+        totalProducts: available.length,
+        isFilteredByFeatured
+      },
       interactiveOptions: {
         type: 'list',
         buttonLabel: `Elegir ${tpl.itemLabel}`.slice(0, 20),
-        sectionTitle: isFilteredByFeatured ? '⭐ Productos destacados' : `${tpl.catalogTitle} disponible`.slice(0, 24),
+        sectionTitle: isFilteredByFeatured
+          ? '⭐ Productos destacados'
+          : `${tpl.catalogTitle} disponible`.slice(0, 24),
         items: listItems
       }
     };
   }
 
-  static buildCartSummaryResponse(bot, flow, prefixText = '') {
-    const commerceCfg = bot.commerceConfig || {};
-    const subtotal = this.calcSubtotal(flow.cart);
-    const freeMin = Number(commerceCfg.freeDeliveryMin) || 0;
-    const baseFee = Number(commerceCfg.deliveryFee) || 0;
+  static buildCartSummaryResponse(bot, flow, profile, prefixText = '') {
+    const subtotal = this.calcSubtotal(flow.items);
+    const primaryShipping = profile.deliveryModes.find((m) => m.requiresAddress) || null;
+    const freeMin = Number(primaryShipping?.freeMin ?? profile.freeDeliveryMin) || 0;
+    const baseFee = Number(primaryShipping?.fee ?? profile.deliveryFee) || 0;
 
     let deliveryHint = '';
-    if (freeMin > 0 && subtotal >= freeMin) {
-      deliveryHint = '\n🎉 ¡Tu pedido califica para *domicilio GRATIS*!';
-    } else if (baseFee > 0) {
-      deliveryHint = `\n🛵 Domicilio estimado: ${formatCOP(baseFee)}${
-        freeMin > 0 ? ` (gratis desde ${formatCOP(freeMin)})` : ''
-      }`;
+    if (primaryShipping) {
+      if (freeMin > 0 && subtotal >= freeMin) {
+        deliveryHint = '\n🎉 ¡Tu pedido califica para *envío GRATIS*!';
+      } else if (baseFee > 0) {
+        deliveryHint = `\n🛵 Envío estimado: ${CartStateService.formatMoney(baseFee, profile)}${
+          freeMin > 0 ? ` (gratis desde ${CartStateService.formatMoney(freeMin, profile)})` : ''
+        }`;
+      }
     }
 
     return {
       reply: `${prefixText ? `${prefixText}\n\n` : ''}🛍️ *Tu carrito en ${bot.name}:*\n\n${this.formatCartLines(
-        flow.cart
-      )}\n\n*Subtotal:* ${formatCOP(subtotal)}${deliveryHint}`,
+        flow.items,
+        profile
+      )}\n\n*Subtotal:* ${CartStateService.formatMoney(subtotal, profile)}${deliveryHint}`,
       action: 'ORDER_FLOW_CART',
-      actionData: { step: 'CART_OPTIONS', subtotal, itemsCount: flow.cart.length },
+      actionData: { step: 'CART_OPTIONS', subtotal, itemsCount: flow.items.length },
       interactiveOptions: {
         type: 'buttons',
         buttonLabel: 'Opciones del carrito',
@@ -272,46 +217,78 @@ class OrderFlowService {
     };
   }
 
-  static buildPaymentButtons(commerceCfg = {}) {
-    const methods =
-      Array.isArray(commerceCfg.paymentMethods) && commerceCfg.paymentMethods.length > 0
-        ? commerceCfg.paymentMethods
-        : ['contra_entrega', 'nequi'];
+  static buildDeliveryOptions(profile, subtotal) {
+    const modes = profile.deliveryModes || [];
+    return {
+      type: modes.length <= 3 ? 'buttons' : 'list',
+      buttonLabel: 'Entrega',
+      sectionTitle: 'Modalidad de entrega',
+      items: modes.slice(0, 10).map((m) => {
+        const fee = CartStateService.calcDeliveryFee(profile, subtotal, m.id);
+        const feeTag = m.requiresAddress
+          ? fee === 0
+            ? ' (GRATIS)'
+            : ` (${CartStateService.formatMoney(fee, profile)})`
+          : '';
+        return {
+          id: `ord:delivery:${m.id}`,
+          title: `${m.label}${feeTag}`.slice(0, modes.length <= 3 ? 20 : 24),
+          ...(modes.length > 3 ? { description: m.pickupAddress || (fee === 0 ? 'Sin costo' : CartStateService.formatMoney(fee, profile)) } : {}),
+          value: `Prefiero ${m.shortLabel}`
+        };
+      })
+    };
+  }
 
+  static buildPaymentButtons(profile) {
+    const methods = profile.paymentMethods || [];
     return {
       type: methods.length <= 3 ? 'buttons' : 'list',
       buttonLabel: 'Medio de pago',
       sectionTitle: 'Medios de pago',
-      items: methods.slice(0, 3).map((m) => ({
-        id: `ord:pay:${m}`,
-        title: (PAYMENT_LABELS[m] || m).slice(0, 20),
-        value: `Pago con ${m}`
+      items: methods.slice(0, 10).map((m) => ({
+        id: `ord:pay:${m.id}`,
+        title: String(m.label || m.id).slice(0, methods.length <= 3 ? 20 : 24),
+        ...(methods.length > 3 && m.instructions ? { description: m.instructions.slice(0, 60) } : {}),
+        value: `Pago con ${m.label || m.id}`
       }))
     };
   }
 
-  static buildConfirmResponse(bot, flow) {
-    const tpl = resolveBotTemplate(bot);
-    const commerceCfg = bot.commerceConfig || {};
-    const subtotal = this.calcSubtotal(flow.cart);
-    const deliveryFee = this.calcDeliveryFee(commerceCfg, subtotal, flow.deliveryMode);
+  static buildConfirmResponse(bot, flow, profile, tpl) {
+    const subtotal = this.calcSubtotal(flow.items);
+    const deliveryModeObj = CartStateService.resolveDeliveryMode(profile, flow.deliveryMode);
+    const deliveryFee = deliveryModeObj
+      ? CartStateService.calcDeliveryFee(profile, subtotal, deliveryModeObj.id)
+      : 0;
     const total = subtotal + deliveryFee;
-    const payLabel = PAYMENT_LABELS[flow.paymentMethod] || flow.paymentMethod || 'Contra entrega';
+    const payObj = CartStateService.resolvePaymentMethod(profile, flow.paymentMethod);
+    const payLabel = payObj?.label || flow.paymentMethod || 'Por definir';
+    const payInstructions = payObj?.instructions ? ` (${payObj.instructions})` : '';
+
+    const deliveryLine = deliveryModeObj
+      ? `\n• *Entrega:* ${
+          deliveryModeObj.requiresAddress
+            ? `${deliveryModeObj.shortLabel} (${flow.address || 'Por confirmar'})`
+            : `${deliveryModeObj.shortLabel}${deliveryModeObj.pickupAddress ? ` (${deliveryModeObj.pickupAddress})` : ''}`
+        }`
+      : '';
+    const notesLine = flow.notes ? `\n• *Notas:* ${flow.notes}` : '';
+    const feeLine =
+      profile.deliveryModes.length > 0
+        ? `\n• *Envío:* ${deliveryFee === 0 ? 'GRATIS' : CartStateService.formatMoney(deliveryFee, profile)}`
+        : '';
+
+    const header =
+      profile.messages?.confirmHeader || `Revisa y confirma tu pedido en *${bot.name}*:`;
 
     return {
-      reply: `Revisa y confirma tu pedido en *${bot.name}*:\n\n${this.formatCartLines(
-        flow.cart
-      )}\n\n• *Cliente:* ${flow.customerName || 'Cliente WhatsApp'}\n• *Entrega:* ${
-        flow.deliveryMode === 'retiro'
-          ? tpl.pickupLabel
-          : `Domicilio (${flow.address || 'Por confirmar'})`
-      }\n• *Pago:* ${payLabel}${
-        flow.paymentMethod === 'nequi' && commerceCfg.nequiNumber
-          ? ` (Nequi: ${commerceCfg.nequiNumber})`
-          : ''
-      }\n• *Subtotal:* ${formatCOP(subtotal)}\n• *Domicilio:* ${
-        deliveryFee === 0 ? 'GRATIS' : formatCOP(deliveryFee)
-      }\n• *Total a pagar:* *${formatCOP(total)}*`,
+      reply: `${header}\n\n${this.formatCartLines(flow.items, profile)}\n\n• *Cliente:* ${
+        flow.customerName || 'Cliente'
+      }${deliveryLine}\n• *Pago:* ${payLabel}${payInstructions}${notesLine}\n• *Subtotal:* ${CartStateService.formatMoney(
+        subtotal,
+        profile
+      )}${feeLine}\n• *Total a pagar:* *${CartStateService.formatMoney(total, profile)}*`,
       action: 'ORDER_FLOW_CONFIRM',
       actionData: { step: 'CONFIRM', subtotal, deliveryFee, total },
       interactiveOptions: {
@@ -327,27 +304,141 @@ class OrderFlowService {
   }
 
   /**
+   * Avanza automáticamente por `profile.checkoutSteps`, saltando pasos ya completos
+   * o que no aplican (ej. entrega única, producto digital sin dirección, nombre ya conocido).
+   */
+  static async advanceCheckoutStep(bot, flow, profile, tpl, sessionId, prefixText = '') {
+    const steps = profile.checkoutSteps || ['delivery', 'address', 'payment', 'customerName', 'confirm'];
+    const subtotal = this.calcSubtotal(flow.items);
+
+    for (const step of steps) {
+      if (step === 'delivery') {
+        const modes = profile.deliveryModes || [];
+        if (modes.length === 0) continue;
+        if (!flow.deliveryMode) {
+          if (modes.length === 1) {
+            flow.deliveryMode = modes[0].id;
+            if (!modes[0].requiresAddress && modes[0].pickupAddress) {
+              flow.address = modes[0].pickupAddress;
+            }
+            continue;
+          }
+          flow.step = 'PICK_DELIVERY';
+          await CartStateService.save(sessionId, flow);
+          return {
+            reply: `${prefixText ? `${prefixText}\n\n` : ''}¿Cómo deseas recibir tu pedido en *${bot.name}*?`,
+            action: 'ORDER_FLOW_PICK_DELIVERY',
+            actionData: { step: 'PICK_DELIVERY' },
+            interactiveOptions: this.buildDeliveryOptions(profile, subtotal)
+          };
+        }
+      }
+
+      if (step === 'address') {
+        const modeObj = CartStateService.resolveDeliveryMode(profile, flow.deliveryMode);
+        if (!modeObj || !modeObj.requiresAddress) continue;
+        if (!flow.address) {
+          flow.step = 'ASK_ADDRESS';
+          await CartStateService.save(sessionId, flow);
+          return {
+            reply:
+              `${prefixText ? `${prefixText}\n\n` : ''}` +
+              (profile.messages?.askAddress ||
+                '📍 Escribe tu *dirección completa, barrio y ciudad* para el envío:'),
+            action: 'ORDER_FLOW_ASK_ADDRESS',
+            actionData: { step: 'ASK_ADDRESS' }
+          };
+        }
+      }
+
+      if (step === 'payment') {
+        const methods = profile.paymentMethods || [];
+        if (methods.length === 0) continue;
+        if (!flow.paymentMethod) {
+          if (methods.length === 1) {
+            flow.paymentMethod = methods[0].id;
+            continue;
+          }
+          flow.step = 'PICK_PAYMENT';
+          await CartStateService.save(sessionId, flow);
+          return {
+            reply: `${prefixText ? `${prefixText}\n\n` : ''}Elige tu *medio de pago*:`,
+            action: 'ORDER_FLOW_PICK_PAYMENT',
+            actionData: { step: 'PICK_PAYMENT' },
+            interactiveOptions: this.buildPaymentButtons(profile)
+          };
+        }
+      }
+
+      if (step === 'notes') {
+        if (!flow.notesAsked && !flow.notes) {
+          flow.step = 'ASK_NOTES';
+          await CartStateService.save(sessionId, flow);
+          return {
+            reply:
+              `${prefixText ? `${prefixText}\n\n` : ''}` +
+              (profile.messages?.askNotes ||
+                '📝 ¿Deseas agregar alguna *nota o indicación especial* para tu pedido? (Escribe tu nota o toca *Sin notas*)'),
+            action: 'ORDER_FLOW_ASK_NOTES',
+            actionData: { step: 'ASK_NOTES' },
+            interactiveOptions: {
+              type: 'buttons',
+              buttonLabel: 'Notas',
+              items: [{ id: 'ord:notes:skip', title: '⏭️ Sin notas', value: 'Sin notas' }]
+            }
+          };
+        }
+      }
+
+      if (step === 'customerName') {
+        if (!flow.customerName || flow.customerName === 'Visitante Demo') {
+          flow.step = 'ASK_NAME';
+          await CartStateService.save(sessionId, flow);
+          return {
+            reply:
+              `${prefixText ? `${prefixText}\n\n` : ''}` +
+              (profile.messages?.askName ||
+                'Por último, escribe tu *nombre completo* para generar el resumen de tu pedido:'),
+            action: 'ORDER_FLOW_ASK_NAME',
+            actionData: { step: 'ASK_NAME' }
+          };
+        }
+      }
+
+      if (step === 'confirm') {
+        flow.step = 'CONFIRM';
+        await CartStateService.save(sessionId, flow);
+        return this.buildConfirmResponse(bot, flow, profile, tpl);
+      }
+    }
+
+    flow.step = 'CONFIRM';
+    await CartStateService.save(sessionId, flow);
+    return this.buildConfirmResponse(bot, flow, profile, tpl);
+  }
+
+  /**
    * Intenta resolver el mensaje dentro del flujo guiado determinístico.
    * Devuelve `{ reply, action, actionData, interactiveOptions }` si aplicó,
    * o `null` si es una pregunta libre que debe atender la IA.
    */
-  static async tryHandle({ message, bot, session, userContact, channel, sessionId, interactiveReplyId = '' }) {
-    // No interferir con bots de BD externa masiva (ej. Caribe Partes 21k SKUs que requieren búsqueda por vehículo/OEM)
-    const source = CatalogService.getCatalogSource(bot);
-    if (source.originDataType === 'external_db') {
+  static async tryHandle({
+    message,
+    bot,
+    botConfig = null,
+    session,
+    userContact,
+    channel,
+    sessionId,
+    interactiveReplyId = ''
+  }) {
+    const tpl = botConfig?.template || resolveBotTemplate(bot);
+    const profile = this.resolveProfile(bot, botConfig);
+    if (!profile.orderFlow.enabled) {
       return null;
     }
 
-    const tpl = resolveBotTemplate(bot);
-    const commerceCfg = bot.commerceConfig || {};
-    const saved = session?.metadata?.orderFlow || EMPTY_FLOW();
-    const flow = {
-      ...EMPTY_FLOW(),
-      ...saved,
-      cart: Array.isArray(saved.cart) ? [...saved.cart] : [],
-      customerName:
-        saved.customerName || session?.leadData?.name || userContact?.name || ''
-    };
+    const flow = CartStateService.load(session, userContact);
     const customerPhone =
       session?.leadData?.phone || userContact?.phone || userContact?.rawIdentifier || '';
 
@@ -355,7 +446,7 @@ class OrderFlowService {
     const rawText = String(message || '').trim();
     const norm = normalizeText(rawText);
 
-    // 1. Comandos globales determinísticos (botones o frases exactas)
+    // 1. Comandos globales determinísticos
     const isSimpleGreeting =
       /^((hola|holi|holaa+|buenas|buen dia|buenos dias|buenas tardes|buenas noches|hey|hi|hello|saludos)[\s,!?.¡¿]*){1,3}$/i.test(
         norm
@@ -365,11 +456,11 @@ class OrderFlowService {
       replyId === 'ord:menu' ||
       norm === 'menu' ||
       norm === 'menu principal' ||
-      (isSimpleGreeting && flow.cart.length === 0 && flow.step === 'MENU')
+      (isSimpleGreeting && flow.items.length === 0 && flow.step === 'MENU')
     ) {
       flow.step = 'MENU';
-      await this.saveFlow(sessionId, flow);
-      return this.buildMenuResponse(bot, flow);
+      await CartStateService.save(sessionId, flow);
+      return this.buildMenuResponse(bot, flow, profile, tpl);
     }
 
     if (
@@ -384,14 +475,18 @@ class OrderFlowService {
       norm === 'precios' ||
       norm === 'ver precios'
     ) {
-      const products = await CatalogService.searchProductsForBot(bot, '', { limit: 60 });
-      const { list: available, isFilteredByFeatured } = this.selectChatProducts(products, tpl);
+      const products = await CatalogService.searchProductsForBot(bot, '', {
+        limit: profile.catalogPicker.maxItems
+      });
+      const { list: available, isFilteredByFeatured } = this.selectChatProducts(products, profile);
       flow.step = 'MENU';
-      await this.saveFlow(sessionId, flow);
+      await CartStateService.save(sessionId, flow);
 
       if (available.length === 0) {
         return {
-          reply: `Todavía no hay ${tpl.itemPlural} publicados en *${bot.name}*.`,
+          reply:
+            profile.messages?.emptyCatalog ||
+            `Todavía no hay ${tpl.itemPlural} publicados en *${bot.name}*.`,
           action: 'ORDER_FLOW_CATALOG',
           actionData: {}
         };
@@ -400,22 +495,25 @@ class OrderFlowService {
       const listText = available
         .map(
           (p) =>
-            `• *${p.name}* — ${p.priceFormatted || formatCOP(p.price)}${
+            `• *${p.name}* — ${p.priceFormatted || CartStateService.formatMoney(p.price, profile)}${
               p.description ? `\n  _${p.description}_` : ''
             }`
         )
         .join('\n');
 
+      const primaryShipping = profile.deliveryModes.find((m) => m.requiresAddress);
       const extras = [
-        commerceCfg.deliveryFee > 0
-          ? `*Domicilio:* ${formatCOP(commerceCfg.deliveryFee)}${
-              commerceCfg.freeDeliveryMin > 0
-                ? ` (gratis desde ${formatCOP(commerceCfg.freeDeliveryMin)})`
+        primaryShipping && primaryShipping.fee > 0
+          ? `*Envío:* ${CartStateService.formatMoney(primaryShipping.fee, profile)}${
+              primaryShipping.freeMin > 0
+                ? ` (gratis desde ${CartStateService.formatMoney(primaryShipping.freeMin, profile)})`
                 : ''
             }`
           : null,
-        tpl.deliveryEta ? `*Entrega:* ${tpl.deliveryEta}` : null,
-        commerceCfg.nequiNumber ? `*Nequi:* ${commerceCfg.nequiNumber}` : null
+        profile.deliveryEta ? `*Entrega:* ${profile.deliveryEta}` : null,
+        profile.paymentMethods.length > 0
+          ? `*Pagos:* ${profile.paymentMethods.map((m) => m.label).join(', ')}`
+          : null
       ]
         .filter(Boolean)
         .join('\n');
@@ -423,6 +521,8 @@ class OrderFlowService {
       const featuredNote = isFilteredByFeatured
         ? `\n\n_Mostrando nuestros ${available.length} ${tpl.itemPlural} destacados ⭐. Si buscas otro específico, escríbeme su nombre._`
         : '';
+
+      const totalQty = flow.items.reduce((s, i) => s + (Number(i.quantity) || 1), 0);
 
       return {
         reply: `Este es el ${tpl.catalogLabel}${isFilteredByFeatured ? ' destacado ⭐' : ''} de *${bot.name}*:\n\n${listText}${
@@ -435,8 +535,8 @@ class OrderFlowService {
           buttonLabel: 'Opciones',
           items: [
             { id: 'ord:start', title: '🛒 Hacer un pedido', value: 'Quiero hacer un pedido' },
-            ...(flow.cart.length > 0
-              ? [{ id: 'ord:cart', title: `🛍️ Ver carrito (${flow.cart.reduce((s, i) => s + i.quantity, 0)})`, value: 'Ver carrito' }]
+            ...(totalQty > 0
+              ? [{ id: 'ord:cart', title: `🛍️ Ver carrito (${totalQty})`.slice(0, 20), value: 'Ver carrito' }]
               : []),
             { id: 'ord:menu', title: 'Menú principal', value: 'Menú principal' }
           ]
@@ -459,16 +559,16 @@ class OrderFlowService {
     ) {
       flow.step = 'PICK_PRODUCT';
       flow.catalogPage = 0;
-      await this.saveFlow(sessionId, flow);
-      return this.buildProductPickerResponse(bot, 0);
+      await CartStateService.save(sessionId, flow);
+      return this.buildProductPickerResponse(bot, profile, tpl, 0);
     }
 
     if (replyId.startsWith('ord:page:')) {
       const page = parseInt(replyId.replace('ord:page:', ''), 10) || 0;
       flow.step = 'PICK_PRODUCT';
       flow.catalogPage = page;
-      await this.saveFlow(sessionId, flow);
-      return this.buildProductPickerResponse(bot, page);
+      await CartStateService.save(sessionId, flow);
+      return this.buildProductPickerResponse(bot, profile, tpl, page);
     }
 
     if (
@@ -477,19 +577,20 @@ class OrderFlowService {
       norm === 'vaciar carrito' ||
       norm === 'borrar carrito'
     ) {
-      const cleared = { ...EMPTY_FLOW(), lastOrderId: flow.lastOrderId, customerName: flow.customerName };
-      await this.saveFlow(sessionId, cleared);
+      const cleared = await CartStateService.clear(sessionId, flow);
       return this.buildMenuResponse(
         bot,
         cleared,
-        '🗑️ Tu carrito quedó vacío. ¿Qué te gustaría hacer ahora?'
+        profile,
+        tpl,
+        profile.messages?.cartCleared || '🗑️ Tu carrito quedó vacío. ¿Qué te gustaría hacer ahora?'
       );
     }
 
     if (replyId === 'ord:cart' || norm === 'ver carrito' || norm === 'ver mi carrito' || norm === 'carrito') {
-      if (flow.cart.length === 0) {
+      if (flow.items.length === 0) {
         flow.step = 'MENU';
-        await this.saveFlow(sessionId, flow);
+        await CartStateService.save(sessionId, flow);
         return {
           reply: `Tu carrito está vacío todavía. ¡Elige un ${tpl.itemLabel} para empezar tu pedido!`,
           action: 'ORDER_FLOW_CART_EMPTY',
@@ -498,14 +599,14 @@ class OrderFlowService {
             type: 'buttons',
             items: [
               { id: 'ord:start', title: '🛒 Hacer un pedido', value: 'Quiero hacer un pedido' },
-              { id: 'ord:catalog', title: `📋 Ver ${tpl.catalogLabel}`, value: `Ver ${tpl.catalogLabel}` }
+              { id: 'ord:catalog', title: `📋 Ver ${tpl.catalogLabel}`.slice(0, 20), value: `Ver ${tpl.catalogLabel}` }
             ]
           }
         };
       }
       flow.step = 'CART_OPTIONS';
-      await this.saveFlow(sessionId, flow);
-      return this.buildCartSummaryResponse(bot, flow);
+      await CartStateService.save(sessionId, flow);
+      return this.buildCartSummaryResponse(bot, flow, profile);
     }
 
     if (replyId === 'ord:status' || norm.includes('estado de mi pedido') || norm.includes('estado del pedido')) {
@@ -518,7 +619,7 @@ class OrderFlowService {
             type: 'buttons',
             items: [
               { id: 'ord:start', title: '🛒 Hacer un pedido', value: 'Quiero hacer un pedido' },
-              { id: 'ord:catalog', title: `📋 Ver ${tpl.catalogLabel}`, value: `Ver ${tpl.catalogLabel}` }
+              { id: 'ord:catalog', title: `📋 Ver ${tpl.catalogLabel}`.slice(0, 20), value: `Ver ${tpl.catalogLabel}` }
             ]
           }
         };
@@ -531,16 +632,24 @@ class OrderFlowService {
           actionData: {}
         };
       }
+      const modeObj = CartStateService.resolveDeliveryMode(profile, order.deliveryMode);
+      const payObj = CartStateService.resolvePaymentMethod(profile, order.paymentMethod);
       const statusLabel =
-        order.status === 'shipped' && order.deliveryMode === 'retiro'
+        order.status === 'shipped' && modeObj && !modeObj.requiresAddress
           ? '🏪 Listo para recoger'
-          : ORDER_STATUS_LABELS[order.status] || order.status;
+          : profile.statusLabels[order.status] || order.status;
+
       return {
-        reply: `📦 *Estado de tu pedido #${order.orderId}*\n\n• *Estado:* ${statusLabel}\n• *Total:* ${formatCOP(
-          order.total
+        reply: `📦 *Estado de tu pedido #${order.orderId}*\n\n• *Estado:* ${statusLabel}\n• *Total:* ${CartStateService.formatMoney(
+          order.total,
+          profile
         )}\n• *Entrega:* ${
-          order.deliveryMode === 'retiro' ? tpl.pickupLabel : `Domicilio (${order.address || ''})`
-        }\n• *Pago:* ${PAYMENT_LABELS[order.paymentMethod] || order.paymentMethod}`,
+          modeObj
+            ? modeObj.requiresAddress
+              ? `${modeObj.shortLabel} (${order.address || ''})`
+              : modeObj.shortLabel
+            : order.deliveryMode
+        }\n• *Pago:* ${payObj?.label || order.paymentMethod}`,
         action: 'ORDER_FLOW_STATUS',
         actionData: { orderId: order.orderId, status: order.status },
         interactiveOptions: {
@@ -553,8 +662,7 @@ class OrderFlowService {
       };
     }
 
-    // 2. Selección directa de producto (por botón/lista `ord:prod:<SKU>` o `prod_<SKU>`,
-    //    en PICK_PRODUCT, o cuando el cliente escribe directamente "Quiero pedir Berry Coffee" desde MENU/CART_OPTIONS)
+    // 2. Selección directa de producto
     const skuFromBtn = replyId.startsWith('ord:prod:')
       ? replyId.replace('ord:prod:', '')
       : replyId.startsWith('prod_')
@@ -570,7 +678,9 @@ class OrderFlowService {
       flow.step === 'PICK_PRODUCT' ||
       (looksLikeDirectOrder && (flow.step === 'MENU' || flow.step === 'CART_OPTIONS'))
     ) {
-      const allProducts = await CatalogService.searchProductsForBot(bot, '', { limit: 60 });
+      const allProducts = await CatalogService.searchProductsForBot(bot, '', {
+        limit: profile.catalogPicker.maxItems
+      });
       const chosen = skuFromBtn
         ? allProducts.find((p) => String(p.sku).toUpperCase() === skuFromBtn.toUpperCase())
         : allProducts.find((p) => {
@@ -579,35 +689,29 @@ class OrderFlowService {
           });
 
       if (chosen) {
-        // Si el cliente ya escribió una cantidad explícita (ej. "Quiero pedir 2 Berry Coffee"), agregar directo al carrito
         const explicitQtyMatch = !skuFromBtn
           ? norm.match(/\b([1-9]\d?)\s+(?:x\s+)?[a-z]/i)
           : null;
         const explicitQty = explicitQtyMatch ? parseInt(explicitQtyMatch[1], 10) : null;
 
-        if (explicitQty && explicitQty > 0 && explicitQty <= 99) {
-          const idx = flow.cart.findIndex((i) => i.sku === chosen.sku);
-          if (idx >= 0) {
-            flow.cart[idx].quantity += explicitQty;
-          } else {
-            flow.cart.push({
-              sku: chosen.sku,
-              name: chosen.name,
-              unitPrice: Number(chosen.price) || 0,
-              quantity: explicitQty
-            });
-          }
+        if (explicitQty && explicitQty > 0 && explicitQty <= profile.maxQuantity) {
+          CartStateService.addItem(flow, {
+            sku: chosen.sku,
+            name: chosen.name,
+            unitPrice: Number(chosen.price) || 0,
+            quantity: explicitQty
+          });
           flow.pendingProduct = null;
           flow.step = 'CART_OPTIONS';
-          await this.saveFlow(sessionId, flow);
+          await CartStateService.save(sessionId, flow);
           return this.buildCartSummaryResponse(
             bot,
             flow,
+            profile,
             `✅ Agregado al carrito: *${explicitQty}x ${chosen.name}*.`
           );
         }
 
-        // Si NO especificó cantidad (ej. "Quiero pedir Berry Coffee"), preguntar cantidad con botones 1 / 2 / 3
         flow.pendingProduct = {
           sku: chosen.sku,
           name: chosen.name,
@@ -615,25 +719,27 @@ class OrderFlowService {
           description: chosen.description || ''
         };
         flow.step = 'PICK_QTY';
-        await this.saveFlow(sessionId, flow);
+        await CartStateService.save(sessionId, flow);
+
+        const qtyButtons = profile.quantityPresets.map((q) => ({
+          id: `ord:qty:${q}`,
+          title: `${q} ${q === 1 ? profile.unitLabel : profile.unitPlural}`.slice(0, 20),
+          value: `${q} ${q === 1 ? profile.unitLabel : profile.unitPlural}`
+        }));
+
         return {
-          reply: `Elegiste *${chosen.name}* (${formatCOP(chosen.price)}).${
+          reply: `Elegiste *${chosen.name}* (${CartStateService.formatMoney(chosen.price, profile)}).${
             chosen.description ? `\n_${chosen.description}_` : ''
-          }\n\n¿Cuántas unidades deseas agregar? *(Puedes tocar un botón o escribir un número)*`,
+          }\n\n¿Cuántas ${profile.unitPlural} deseas agregar? *(Puedes tocar un botón o escribir un número)*`,
           action: 'ORDER_FLOW_PICK_QTY',
           actionData: { step: 'PICK_QTY', sku: chosen.sku },
           interactiveOptions: {
             type: 'buttons',
             buttonLabel: 'Cantidad',
-            items: [
-              { id: 'ord:qty:1', title: '1 unidad', value: '1 unidad' },
-              { id: 'ord:qty:2', title: '2 unidades', value: '2 unidades' },
-              { id: 'ord:qty:3', title: '3 unidades', value: '3 unidades' }
-            ]
+            items: qtyButtons
           }
         };
       }
-      // Si escribió una pregunta abierta en PICK_PRODUCT, dejar pasar a la IA
       if (rawText.includes('?')) return null;
     }
 
@@ -643,124 +749,88 @@ class OrderFlowService {
       if (replyId.startsWith('ord:qty:')) {
         qty = parseInt(replyId.replace('ord:qty:', ''), 10);
       } else {
-        const match = norm.match(/^(\d{1,2})\b/) || norm.match(/\b(\d{1,2})\s*(unidad|unidades|und|cajas?|frascos?)?\b/);
+        const match =
+          norm.match(/^(\d{1,3})\b/) ||
+          norm.match(/\b(\d{1,3})\s*(unidad|unidades|und|cajas?|frascos?|paquetes?)?\b/);
         if (match && !rawText.includes('?')) {
           qty = parseInt(match[1], 10);
         }
       }
 
-      if (qty && qty > 0 && qty <= 99) {
+      if (qty && qty > 0 && qty <= profile.maxQuantity) {
         const prod = flow.pendingProduct;
-        const idx = flow.cart.findIndex((i) => i.sku === prod.sku);
-        if (idx >= 0) {
-          flow.cart[idx].quantity += qty;
-        } else {
-          flow.cart.push({
-            sku: prod.sku,
-            name: prod.name,
-            unitPrice: prod.unitPrice,
-            quantity: qty
-          });
-        }
+        CartStateService.addItem(flow, {
+          sku: prod.sku,
+          name: prod.name,
+          unitPrice: prod.unitPrice,
+          quantity: qty
+        });
         flow.pendingProduct = null;
         flow.step = 'CART_OPTIONS';
-        await this.saveFlow(sessionId, flow);
-        return this.buildCartSummaryResponse(bot, flow, `✅ Agregado al carrito: *${qty}x ${prod.name}*.`);
+        await CartStateService.save(sessionId, flow);
+        return this.buildCartSummaryResponse(
+          bot,
+          flow,
+          profile,
+          `✅ Agregado al carrito: *${qty}x ${prod.name}*.`
+        );
       }
       if (rawText.includes('?')) return null;
     }
 
-    // 4. Finalizar pedido -> elegir entrega
+    // 4. Finalizar pedido -> motor declarativo de pasos (`checkoutSteps`)
     if (
       replyId === 'ord:checkout' ||
       (flow.step === 'CART_OPTIONS' && (norm.includes('finalizar') || norm.includes('pagar') || norm === 'listo'))
     ) {
-      if (flow.cart.length === 0) {
+      if (flow.items.length === 0) {
         flow.step = 'PICK_PRODUCT';
-        await this.saveFlow(sessionId, flow);
-        return this.buildProductPickerResponse(bot, 0, 'Primero elige al menos un producto para tu pedido:');
+        await CartStateService.save(sessionId, flow);
+        return this.buildProductPickerResponse(
+          bot,
+          profile,
+          tpl,
+          0,
+          'Primero elige al menos un producto para tu pedido:'
+        );
       }
 
-      const hours = this.checkBusinessHours(commerceCfg);
+      const hours = CartStateService.checkBusinessHours(bot.commerceConfig || {});
       if (!hours.isOpen) {
         return {
-          reply: `⏰ En este momento *${bot.name}* está cerrado para recibir pedidos.\n\n${hours.reason}\n\nGuardamos tu carrito para cuando volvamos a abrir.`,
+          reply:
+            profile.messages?.closed ||
+            `⏰ En este momento *${bot.name}* está cerrado para recibir pedidos.\n\n${hours.reason}\n\nGuardamos tu carrito para cuando volvamos a abrir.`,
           action: 'OUTSIDE_BUSINESS_HOURS',
           actionData: { scheduleLabel: hours.scheduleLabel }
         };
       }
 
-      const subtotal = this.calcSubtotal(flow.cart);
-      const delFee = this.calcDeliveryFee(commerceCfg, subtotal, 'domicilio');
-      flow.step = 'PICK_DELIVERY';
-      await this.saveFlow(sessionId, flow);
-
-      return {
-        reply: `¡Genial! Vamos a confirmar tu entrega en *${bot.name}*.\n\n*Paso 1 de 3:* ¿Cómo deseas recibir tu pedido?`,
-        action: 'ORDER_FLOW_PICK_DELIVERY',
-        actionData: { step: 'PICK_DELIVERY' },
-        interactiveOptions: {
-          type: 'buttons',
-          buttonLabel: 'Entrega',
-          items: [
-            {
-              id: 'ord:delivery:domicilio',
-              title: delFee === 0 ? '🛵 Domicilio (GRATIS)' : `🛵 Domicilio (${formatCOP(delFee)})`.slice(0, 20),
-              value: 'Prefiero envío a domicilio'
-            },
-            {
-              id: 'ord:delivery:retiro',
-              title: `🏪 ${tpl.pickupLabel}`.slice(0, 20),
-              value: `Prefiero ${tpl.pickupLabel}`
-            }
-          ]
-        }
-      };
+      return this.advanceCheckoutStep(bot, flow, profile, tpl, sessionId, '¡Genial! Vamos a confirmar tu pedido.');
     }
 
-    // 5. Elegir modalidad de entrega
+    // 5. Elegir modalidad de entrega (declarativo desde `profile.deliveryModes`)
     if (
-      replyId === 'ord:delivery:domicilio' ||
-      replyId === 'del_domicilio' ||
-      replyId === 'ord:delivery:retiro' ||
-      replyId === 'del_retiro' ||
+      replyId.startsWith('ord:delivery:') ||
+      replyId.startsWith('del_') ||
       flow.step === 'PICK_DELIVERY'
     ) {
-      const isPickup =
-        replyId === 'ord:delivery:retiro' ||
-        replyId === 'del_retiro' ||
-        norm.includes('recoger') ||
-        norm.includes('retiro') ||
-        norm.includes('tienda') ||
-        norm.includes('local');
-      const isDelivery =
-        replyId === 'ord:delivery:domicilio' ||
-        replyId === 'del_domicilio' ||
-        norm.includes('domicilio') ||
-        norm.includes('envio');
+      const candidate = replyId.startsWith('ord:delivery:')
+        ? replyId.replace('ord:delivery:', '')
+        : replyId.startsWith('del_')
+        ? replyId.replace('del_', '')
+        : norm;
 
-      if (isPickup && flow.cart.length > 0) {
-        flow.deliveryMode = 'retiro';
-        flow.address = commerceCfg.pickupAddress || tpl.pickupLabel;
-        flow.step = 'PICK_PAYMENT';
-        await this.saveFlow(sessionId, flow);
-        return {
-          reply: `Perfecto, queda para *${tpl.pickupLabel}* ($0 envío).\n\n*Paso 2 de 3:* ¿Cuál será tu medio de pago?`,
-          action: 'ORDER_FLOW_PICK_PAYMENT',
-          actionData: { step: 'PICK_PAYMENT' },
-          interactiveOptions: this.buildPaymentButtons(commerceCfg)
-        };
-      }
-
-      if (isDelivery && flow.cart.length > 0) {
-        flow.deliveryMode = 'domicilio';
-        flow.step = 'ASK_ADDRESS';
-        await this.saveFlow(sessionId, flow);
-        return {
-          reply: '📍 Escribe tu *dirección completa, barrio y ciudad* para el domicilio:',
-          action: 'ORDER_FLOW_ASK_ADDRESS',
-          actionData: { step: 'ASK_ADDRESS' }
-        };
+      const matchedMode = CartStateService.resolveDeliveryMode(profile, candidate);
+      if (matchedMode && flow.items.length > 0) {
+        flow.deliveryMode = matchedMode.id;
+        if (!matchedMode.requiresAddress) {
+          flow.address = matchedMode.pickupAddress || matchedMode.shortLabel;
+        }
+        const prefix = !matchedMode.requiresAddress
+          ? `Perfecto, queda para *${matchedMode.shortLabel}* (${CartStateService.formatMoney(matchedMode.fee, profile)} envío).`
+          : `Perfecto, seleccionado *${matchedMode.shortLabel}*.`;
+        return this.advanceCheckoutStep(bot, flow, profile, tpl, sessionId, prefix);
       }
     }
 
@@ -769,79 +839,65 @@ class OrderFlowService {
       if (rawText.includes('?')) return null;
       if (rawText.length >= 5) {
         flow.address = rawText;
-        flow.step = 'PICK_PAYMENT';
-        await this.saveFlow(sessionId, flow);
-        return {
-          reply: `Dirección registrada: *${rawText}*.\n\n*Paso 2 de 3:* Elige tu medio de pago:`,
-          action: 'ORDER_FLOW_PICK_PAYMENT',
-          actionData: { step: 'PICK_PAYMENT' },
-          interactiveOptions: this.buildPaymentButtons(commerceCfg)
-        };
+        return this.advanceCheckoutStep(bot, flow, profile, tpl, sessionId, `Dirección registrada: *${rawText}*.`);
       }
     }
 
-    // 7. Elegir medio de pago
+    // 7. Elegir medio de pago (declarativo desde `profile.paymentMethods`)
     if (
       replyId.startsWith('ord:pay:') ||
-      replyId === 'pay_contraentrega' ||
-      replyId === 'pay_nequi' ||
+      replyId.startsWith('pay_') ||
       flow.step === 'PICK_PAYMENT'
     ) {
-      let chosenPay = null;
-      if (replyId.startsWith('ord:pay:')) {
-        chosenPay = replyId.replace('ord:pay:', '');
-      } else if (replyId === 'pay_contraentrega' || norm.includes('contra') || norm.includes('efectivo')) {
-        chosenPay = 'contra_entrega';
-      } else if (replyId === 'pay_nequi' || norm.includes('nequi')) {
-        chosenPay = 'nequi';
-      } else if (norm.includes('daviplata')) {
-        chosenPay = 'daviplata';
-      } else if (norm.includes('transfer')) {
-        chosenPay = 'transferencia';
-      } else if (norm.includes('tarjeta') || norm.includes('datafono')) {
-        chosenPay = 'tarjeta';
-      }
+      const rawPayCandidate = replyId.startsWith('ord:pay:')
+        ? replyId.replace('ord:pay:', '')
+        : replyId === 'pay_contraentrega'
+        ? 'contra_entrega'
+        : replyId.startsWith('pay_')
+        ? replyId.replace('pay_', '')
+        : norm;
 
-      if (chosenPay && flow.cart.length > 0) {
-        flow.paymentMethod = chosenPay;
-        if (flow.customerName && flow.customerName !== 'Visitante Demo') {
-          flow.step = 'CONFIRM';
-          await this.saveFlow(sessionId, flow);
-          return this.buildConfirmResponse(bot, flow);
-        }
-        flow.step = 'ASK_NAME';
-        await this.saveFlow(sessionId, flow);
-        return {
-          reply: '*Paso 3 de 3:* Por último, escribe tu *nombre completo* para generar el resumen de tu pedido:',
-          action: 'ORDER_FLOW_ASK_NAME',
-          actionData: { step: 'ASK_NAME' }
-        };
+      const matchedPay = CartStateService.resolvePaymentMethod(profile, rawPayCandidate);
+      if (matchedPay && flow.items.length > 0) {
+        flow.paymentMethod = matchedPay.id;
+        return this.advanceCheckoutStep(bot, flow, profile, tpl, sessionId);
       }
     }
 
-    // 8. Capturar nombre del cliente
+    // 8. Capturar notas opcionales del pedido (si `notes` está en `checkoutSteps`)
+    if (flow.step === 'ASK_NOTES') {
+      if (rawText.includes('?')) return null;
+      flow.notesAsked = true;
+      if (replyId !== 'ord:notes:skip' && norm !== 'sin notas' && norm !== 'ninguna' && norm !== 'no') {
+        flow.notes = rawText;
+      }
+      return this.advanceCheckoutStep(bot, flow, profile, tpl, sessionId);
+    }
+
+    // 9. Capturar nombre del cliente
     if (flow.step === 'ASK_NAME') {
       if (rawText.includes('?')) return null;
       if (rawText.length >= 2) {
         flow.customerName = rawText;
-        flow.step = 'CONFIRM';
-        await this.saveFlow(sessionId, flow);
-        return this.buildConfirmResponse(bot, flow);
+        return this.advanceCheckoutStep(bot, flow, profile, tpl, sessionId);
       }
     }
 
-    // 9. Confirmación final -> crear pedido en DynamoDB + comanda a cocina/despacho
+    // 10. Confirmación final -> crear pedido en DynamoDB + limpiar carrito unificado
     if (
       flow.step === 'CONFIRM' &&
       (replyId === 'ord:confirm' ||
         replyId === 'order_confirm' ||
         /^(si|sí|confirmo|confirmar|confirmar pedido|dale|listo|ok|perfecto)[!.,\s]*$/i.test(norm))
     ) {
-      if (flow.cart.length === 0) return null;
+      if (flow.items.length === 0) return null;
+
+      const defaultDelivery = profile.deliveryModes[0]?.id || 'domicilio';
+      const defaultPayment = profile.paymentMethods[0]?.id || 'contra_entrega';
 
       try {
         const order = await CatalogService.createOrderWithStockDeduction(bot, {
-          items: flow.cart.map((i) => ({
+          items: flow.items.map((i) => ({
             sku: i.sku,
             name: i.name,
             quantity: i.quantity,
@@ -850,40 +906,45 @@ class OrderFlowService {
           })),
           customerName: flow.customerName || 'Cliente WhatsApp',
           customerPhone,
-          deliveryMode: flow.deliveryMode || 'domicilio',
+          deliveryMode: flow.deliveryMode || defaultDelivery,
           address: flow.address || '',
-          paymentMethod: flow.paymentMethod || 'contra_entrega',
+          paymentMethod: flow.paymentMethod || defaultPayment,
           notes: flow.notes || '',
           channel,
           sessionId
         });
 
-        const resetFlow = {
-          ...EMPTY_FLOW(),
-          customerName: flow.customerName,
-          lastOrderId: order.orderId
-        };
-        await this.saveFlow(sessionId, resetFlow);
+        await CartStateService.completeOrder(sessionId, flow, order.orderId);
 
         const itemsLines = order.items
           .map(
             (i) =>
-              `• ${i.quantity}x *${i.name}* — ${formatCOP(i.lineTotal)}${
+              `• ${i.quantity}x *${i.name}* — ${CartStateService.formatMoney(i.lineTotal, profile)}${
                 i.notes ? ` _(${i.notes})_` : ''
               }`
           )
           .join('\n');
-        const deliveryLine = order.deliveryFee > 0 ? formatCOP(order.deliveryFee) : 'GRATIS';
-        const etaLine = tpl.deliveryEta ? `\n• *Entrega estimada:* ${tpl.deliveryEta}` : '';
+        const deliveryLine =
+          order.deliveryFee > 0 ? CartStateService.formatMoney(order.deliveryFee, profile) : 'GRATIS';
+        const etaLine = profile.deliveryEta ? `\n• *Entrega estimada:* ${profile.deliveryEta}` : '';
+        const modeObj = CartStateService.resolveDeliveryMode(profile, order.deliveryMode);
+        const payObj = CartStateService.resolvePaymentMethod(profile, order.paymentMethod);
+        const closingLine = profile.messages?.confirmClosing || tpl.confirmClosing;
 
         return {
-          reply: `✅ *¡Pedido confirmado en ${bot.name}!*\n\n• *Orden:* #${order.orderId}\n${itemsLines}\n• *Subtotal:* ${formatCOP(
-            order.subtotal
-          )}\n• *Domicilio:* ${deliveryLine}\n• *Total:* *${formatCOP(order.total)}*\n• *Entrega:* ${
-            order.deliveryMode === 'retiro' ? tpl.pickupLabel : `Domicilio (${order.address || ''})`
-          }\n• *Pago:* ${PAYMENT_LABELS[order.paymentMethod] || order.paymentMethod}${etaLine}\n\n${
-            tpl.confirmClosing
-          }`,
+          reply: `✅ *¡Pedido confirmado en ${bot.name}!*\n\n• *Orden:* #${order.orderId}\n${itemsLines}\n• *Subtotal:* ${CartStateService.formatMoney(
+            order.subtotal,
+            profile
+          )}\n• *Envío:* ${deliveryLine}\n• *Total:* *${CartStateService.formatMoney(
+            order.total,
+            profile
+          )}*\n• *Entrega:* ${
+            modeObj
+              ? modeObj.requiresAddress
+                ? `${modeObj.shortLabel} (${order.address || ''})`
+                : modeObj.shortLabel
+              : order.deliveryMode
+          }\n• *Pago:* ${payObj?.label || order.paymentMethod}${etaLine}\n\n${closingLine}`,
           action: 'ORDER_CREATED',
           actionData: { order },
           interactiveOptions: {

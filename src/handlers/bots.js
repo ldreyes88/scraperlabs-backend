@@ -225,7 +225,14 @@ exports.createBot = async (req, res, next) => {
       targetUrls,
       template: requestedTemplate,
       capabilities: requestedCapabilities,
-      aiEnabled: requestedAiEnabled
+      aiEnabled: requestedAiEnabled,
+      aiConfig: requestedAiConfig,
+      commerceConfig: requestedCommerceConfig,
+      bookingConfig: requestedBookingConfig,
+      leadConfig: requestedLeadConfig,
+      liveCommerceConfig: requestedLiveCommerceConfig,
+      followUpConfig: requestedFollowUpConfig,
+      interactiveTriggers: requestedInteractiveTriggers
     } = req.body;
     const tenant = req.tenant;
 
@@ -310,6 +317,17 @@ exports.createBot = async (req, res, next) => {
       });
     }
 
+    const normalizedAiConfig = requestedAiConfig
+      ? {
+          ...requestedAiConfig,
+          enabled: resolvedAiEnabled && requestedAiConfig.enabled !== false,
+          mode: resolvedAiEnabled ? (requestedAiConfig.mode || 'hybrid') : 'off'
+        }
+      : {
+          enabled: resolvedAiEnabled,
+          mode: resolvedAiEnabled ? 'hybrid' : 'off'
+        };
+
     const newBot = await BotRepository.create({
       botId,
       name,
@@ -319,6 +337,13 @@ exports.createBot = async (req, res, next) => {
       template: resolvedTemplate,
       capabilities: resolvedCapabilities,
       aiEnabled: resolvedAiEnabled,
+      aiConfig: normalizedAiConfig,
+      ...(requestedCommerceConfig ? { commerceConfig: requestedCommerceConfig } : {}),
+      ...(requestedBookingConfig ? { bookingConfig: requestedBookingConfig } : {}),
+      ...(requestedLeadConfig ? { leadConfig: requestedLeadConfig } : {}),
+      ...(requestedLiveCommerceConfig ? { liveCommerceConfig: requestedLiveCommerceConfig } : {}),
+      ...(requestedFollowUpConfig ? { followUpConfig: requestedFollowUpConfig } : {}),
+      ...(Array.isArray(requestedInteractiveTriggers) ? { interactiveTriggers: requestedInteractiveTriggers } : {}),
       systemPrompt: resolvedAiEnabled ? (systemPrompt || '') : '',
       avatarUrl: avatarUrl || '/images/scrapy.png',
       targetUrls: resolvedTargetUrls,
@@ -384,7 +409,32 @@ exports.updateBot = async (req, res, next) => {
       }
       if (!req.tenant.aiEnabled) {
         payload.aiEnabled = false;
+        payload.aiConfig = {
+          ...(existing?.aiConfig || {}),
+          ...(payload.aiConfig || {}),
+          enabled: false,
+          mode: 'off'
+        };
       }
+    }
+
+    // Mantener sincronizados `aiEnabled` y `aiConfig`
+    if (payload.aiConfig && payload.aiEnabled === undefined) {
+      if (payload.aiConfig.enabled === false || payload.aiConfig.mode === 'off') {
+        payload.aiEnabled = false;
+      } else if (payload.aiConfig.enabled === true) {
+        payload.aiEnabled = true;
+      }
+    } else if (payload.aiEnabled !== undefined && payload.aiConfig === undefined && existing?.aiConfig) {
+      payload.aiConfig = {
+        ...existing.aiConfig,
+        enabled: Boolean(payload.aiEnabled),
+        mode: payload.aiEnabled
+          ? existing.aiConfig.mode === 'off'
+            ? 'hybrid'
+            : existing.aiConfig.mode || 'hybrid'
+          : 'off'
+      };
     }
 
     // Preservar accessToken/verifyToken existentes si el formulario no envió uno nuevo
@@ -425,22 +475,23 @@ exports.updateBot = async (req, res, next) => {
         ...payload.channels,
         whatsapp: nextWa
       };
+    }
 
-      // Preservar configuración modular (citas / catálogo) si el formulario general del bot no la envió
-      if (payload.template === undefined && existing?.template !== undefined) {
-        payload.template = existing.template;
-      }
-      if (payload.capabilities === undefined && existing?.capabilities !== undefined) {
-        payload.capabilities = existing.capabilities;
-      }
-      if (payload.bookingConfig === undefined && existing?.bookingConfig !== undefined) {
-        payload.bookingConfig = existing.bookingConfig;
-      }
-      if (payload.commerceConfig === undefined && existing?.commerceConfig !== undefined) {
-        payload.commerceConfig = existing.commerceConfig;
-      }
-      if (payload.followUpConfig === undefined && existing?.followUpConfig !== undefined) {
-        payload.followUpConfig = existing.followUpConfig;
+    // Preservar siempre configuraciones modulares/declarativas si un formulario parcial no las envió
+    const preservedFields = [
+      'template',
+      'capabilities',
+      'aiConfig',
+      'bookingConfig',
+      'commerceConfig',
+      'followUpConfig',
+      'leadConfig',
+      'liveCommerceConfig',
+      'interactiveTriggers'
+    ];
+    for (const field of preservedFields) {
+      if (payload[field] === undefined && existing?.[field] !== undefined) {
+        payload[field] = existing[field];
       }
     }
 

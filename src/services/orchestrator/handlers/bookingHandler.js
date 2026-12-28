@@ -5,7 +5,7 @@
  * y agenda atómicamente multi-slot en `ScraperLab-BotRecords`.
  */
 const BookingService = require('../../BookingService');
-const AIService = require('../../AIService');
+const AgentAIClient = require('../AgentAIClient');
 const ChatSessionRepository = require('../../../repositories/ChatSessionRepository');
 const { nowColombiaISO } = require('../../../utils/time');
 
@@ -242,10 +242,13 @@ async function handleBooking({
         .map((s) => `- *${s.staffName}*: ${s.slots.length > 0 ? s.slots.slice(0, 10).join(', ') : 'Sin horarios libres ese día'}`)
         .join('\n');
 
+  const opCfg = AgentAIClient.getOperationConfig(botConfig, 'booking');
+  const styleDirectives = AgentAIClient.buildStyleDirectives(botConfig);
+
   const prompt = `Eres el asistente oficial de agendamiento de "${bot.name}".
 Fecha actual (Colombia): ${today}.
 Fecha consultada: ${targetDate}.
-Canal: ${channel}.
+Canal: ${channel}.${styleDirectives}
 
 === SERVICIOS DISPONIBLES (DATOS REALES) ===
 ${servicesSummary || 'No hay servicios configurados aún.'}
@@ -257,7 +260,7 @@ Borrador acumulado de la cita hasta ahora:
 ${JSON.stringify(updatedDraft, null, 2)}
 
 Historial reciente:
-${(history || []).slice(-6).map((h) => `${h.role}: ${h.content}`).join('\n')}
+${(history || []).slice(-(opCfg.historyWindow || 6)).map((h) => `${h.role}: ${h.content}`).join('\n')}
 
 Último mensaje del cliente: "${message}"
 
@@ -336,24 +339,15 @@ Instrucciones obligatorias:
   }
 
   try {
-    const reply = await AIService.generateContent(
+    const reply = await AgentAIClient.generateText({
+      botConfig,
+      operation: 'booking',
       prompt,
-      'gemini-flash-lite-latest',
-      {
-        temperature: 0.35,
-        max_output_tokens: 550
-      },
-      {
-        clientId: bot?.clientId || 'scraperlabs',
-        userId: session?.metadata?.userId || userContact?.userId || 'system',
-        resourceType: 'bot',
-        resourceId: bot?.botId || 'bot',
-        resourceName: bot?.name || bot?.botId || 'Bot',
-        operation: 'modular_booking'
-      }
-    );
+      userId: session?.metadata?.userId || userContact?.userId || 'system',
+      resourceType: 'bot'
+    });
     return {
-      reply: reply.trim(),
+      reply,
       action: 'BOOKING_AVAILABILITY',
       actionData: { date: targetDate, availability, pendingBooking: updatedDraft },
       interactiveOptions

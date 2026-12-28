@@ -7,17 +7,19 @@
  */
 const BotRepository = require('../../../repositories/BotRepository');
 const ChatSessionRepository = require('../../../repositories/ChatSessionRepository');
-const AIService = require('../../AIService');
+const AgentAIClient = require('../AgentAIClient');
 const { compressHistory } = require('../../../utils/promptCompressor');
 
 async function generateLeadResponse({
   message,
   history = [],
-  bot,
+  botConfig,
   leadData = {},
   channel = 'web',
   leadNotified = false
 }) {
+  const { bot } = botConfig;
+  const opCfg = AgentAIClient.getOperationConfig(botConfig, 'lead');
   const cleanLeadSummary = {
     name: leadData.name || null,
     company: leadData.company || null,
@@ -39,10 +41,12 @@ async function generateLeadResponse({
     ? `\nInstrucciones, precios y enlaces oficiales configurados para ${bot.name} (DEBE respetarse y compartirse cuando aplique):\n${bot.systemPrompt}\n`
     : '';
 
+  const styleDirectives = AgentAIClient.buildStyleDirectives(botConfig);
+
   const prompt = `Eres ${bot.name}, el asistente comercial y técnico oficial.
 Canal actual de conversación: ${channel === 'whatsapp' ? 'WhatsApp (ya tenemos su número de WhatsApp, NO le pidas su número otra vez si ya aparece abajo)' : 'Chat Web'}.
 El usuario ha mostrado interés en probar, cotizar o contratar un servicio.
-${botInstructionsBlock}
+${botInstructionsBlock}${styleDirectives}
 Datos ya capturados en esta sesión:
 ${JSON.stringify(cleanLeadSummary, null, 2)}
 
@@ -52,7 +56,7 @@ ${missingFields.length > 0 ? missingFields.join(', ') : 'Ninguno (datos completo
 ¿Ya se notificó al equipo comercial?: ${leadNotified ? 'SÍ, acabamos de enviar sus datos al asesor' : 'Aún pendiente de datos principales'}
 
 Historial reciente:
-${compressHistory(history, { maxMessages: 5, maxCharsPerMsg: 220 })}
+${compressHistory(history, { maxMessages: opCfg.historyWindow || 5, maxCharsPerMsg: 220 })}
 
 Último mensaje del usuario: "${message}"
 
@@ -65,22 +69,12 @@ Instrucciones obligatorias:
 6. Responde en español natural, cercano y profesional, máximo 5 a 6 líneas.${channel === 'whatsapp' ? ' Usa *asterisco simple* para negritas, nunca **doble**.' : ''}`;
 
   try {
-    const reply = await AIService.generateContent(
+    return await AgentAIClient.generateText({
+      botConfig,
+      operation: 'lead',
       prompt,
-      'gemini-flash-lite-latest',
-      {
-        temperature: 0.4,
-        max_output_tokens: 400
-      },
-      {
-        clientId: bot?.clientId || 'scraperlabs',
-        resourceType: 'agent',
-        resourceId: bot?.botId || 'bot',
-        resourceName: bot?.name || bot?.botId || 'Bot',
-        operation: 'lead_qualifier'
-      }
-    );
-    return reply.trim();
+      resourceType: 'agent'
+    });
   } catch (err) {
     if (channel === 'whatsapp') {
       return `¡Excelente! Para prepararte una cotización a medida, ¿nos compartes qué proyecto o servicio necesitas y tu correo electrónico? Con eso nuestro equipo te contactará de inmediato.`;
@@ -163,7 +157,7 @@ async function handleLead({ botConfig, session, sessionId, message, history = []
   const reply = await generateLeadResponse({
     message,
     history,
-    bot,
+    botConfig,
     leadData: mergedLead,
     channel,
     leadNotified

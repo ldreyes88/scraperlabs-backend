@@ -99,22 +99,25 @@ ARQUITECTURA DE AGENTES CONVERSACIONALES Y BOTS MULTI-TENANT (OFERTY & SCRAPERLA
  [oferty-backend / Proxy]
           │
           ▼ (POST /api/chat/message -> botId: "oferty")
- [ScraperLabs AgentOrchestratorService (~180 líneas — Orquestador Puro)]
+ [ScraperLabs AgentOrchestratorService (~150 líneas — Orquestador Puro)]
           │
-          ├──> [BotConfigResolver + botTemplates.js]
-          │     └── Resuelve capabilities, template, restrictedReply, sugerencias y triggers interactivos desde DynamoDB
+          ├──> [BotConfigResolver + AgentAIClient + CartStateService + botTemplates.js]
+          │     ├── `aiConfig`: modo (`off` | `hybrid` | `full`), proveedor (`gemini` | `openai` | `anthropic` | `bedrock`), modelo, fallback, overrides por operación, tono y guardrails
+          │     └── `commerceProfile`: moneda/locale, `deliveryModes[]`, `paymentMethods[]`, `checkoutSteps[]`, `quantityPresets[]` y carrito único (`CartStateService`)
           │
           ├──> [SessionLifecycle] (Sesión DynamoDB, Hidratación, Human Takeover, FollowUp)
           │
-          ├──> [OrderFlowService] (Flujo híbrido determinista 0-tokens para bots con capability `catalog`)
+          ├──> [FlowRegistry] (Flujos deterministas pre-IA enchufables según `aiConfig.mode`)
+          │     ├── `order_flow` ──> OrderFlowService (0-tokens, comparte `CartStateService` con la IA)
+          │     └── `faq_flow`   ──> flowOnlyHandler (cuando `aiConfig.mode === 'off'`)
           │
-          ├──> [IntentRouter] (Guardrails + Atajos 0-tokens + Prompt composicional por `capabilities`)
+          ├──> [IntentRouter] (Guardrails configurables + Atajos 0-tokens + Prompt composicional vía `AgentAIClient`)
           │
-          ├──> [IntentRegistry -> orchestrator/handlers/*]
+          ├──> [IntentRegistry -> orchestrator/handlers/*] (todos consumen `AgentAIClient`)
           │     ├── RESTRICTED       ──> restrictedHandler
           │     ├── WHATSAPP         ──> whatsappHandoffHandler
           │     ├── BOOKING          ──> bookingHandler (BookingService)
-          │     ├── CATALOG / ORDER  ──> catalogHandler (CatalogService + OrderFlowService.checkBusinessHours)
+          │     ├── CATALOG / ORDER  ──> catalogHandler (CatalogService + CartStateService unificado)
           │     ├── PRODUCT / GIFT   ──> liveCommerceHandler (HunterService declarativo, sin keys quemadas)
           │     ├── LEAD             ──> leadHandler
           │     └── INFO / GREETING  ──> knowledgeHandler (BotTrainingService RAG)

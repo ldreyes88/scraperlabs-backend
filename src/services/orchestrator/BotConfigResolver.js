@@ -8,6 +8,8 @@
  */
 const BotRepository = require('../../repositories/BotRepository');
 const { LEGACY_BOT_PROFILES, resolveBotTemplate } = require('../../config/botTemplates');
+const AgentAIClient = require('./AgentAIClient');
+const CartStateService = require('./CartStateService');
 
 function interpolate(template = '', vars = {}) {
   return String(template || '').replace(/\{\{(\w+)\}\}/g, (_, key) =>
@@ -69,11 +71,12 @@ class BotConfigResolver {
 
     const template = resolveBotTemplate(normalizedBot);
     const botName = normalizedBot.name || 'nuestro equipo';
+    const aiConfig = AgentAIClient.resolveAIConfig(normalizedBot, template);
+    const commerceProfile = CartStateService.buildCommerceProfile(normalizedBot, template);
 
     const restrictedReply =
-      normalizedBot.restrictedReply && String(normalizedBot.restrictedReply).trim().length > 0
-        ? String(normalizedBot.restrictedReply).trim()
-        : interpolate(template.restrictedReplyTemplate, { botName });
+      aiConfig.guardrails.restrictedReply ||
+      interpolate(template.restrictedReplyTemplate, { botName });
 
     const whatsappSupportPhone = String(
       normalizedBot.channels?.whatsapp?.humanSupportNumber ||
@@ -111,6 +114,8 @@ class BotConfigResolver {
       botId: normalizedBot.botId || botId,
       capabilities,
       template,
+      aiConfig,
+      commerceProfile,
       restrictedReply,
       whatsappSupportPhone,
       interactiveTriggers,

@@ -1,13 +1,13 @@
 // src/services/orchestrator/handlers/catalogHandler.js
 /**
- * Módulo Modular de Catálogo, Stock y Pedidos asistido por IA
- * (Tiendas, E-commerce, Distribuidores y Restaurantes).
- * Reutiliza `OrderFlowService.checkBusinessHours` y `CatalogService` sin duplicar lógica.
+ * Módulo Modular de Catálogo, Stock y Pedidos asistido por IA.
+ * Comparte exactamente el mismo estado de carrito (`CartStateService`) y el mismo perfil
+ * declarativo (`botConfig.commerceProfile`) que `OrderFlowService`, y consume el módulo IA
+ * centralizado vía `AgentAIClient`.
  */
 const CatalogService = require('../../CatalogService');
-const OrderFlowService = require('../../OrderFlowService');
-const AIService = require('../../AIService');
-const ChatSessionRepository = require('../../../repositories/ChatSessionRepository');
+const AgentAIClient = require('../AgentAIClient');
+const CartStateService = require('../CartStateService');
 const { compressHistory, compressProductsTable, compactJson } = require('../../../utils/promptCompressor');
 
 async function handleCatalog({
@@ -21,24 +21,16 @@ async function handleCatalog({
   channel,
   sessionId
 }) {
-  const { bot, template } = botConfig;
-  const commerceCfg = bot.commerceConfig || {};
-  const isRestaurantMode = Boolean(commerceCfg.restaurantMode) || template?.id === 'restaurant';
-  const skipStock = Boolean(template?.skipStockDeduction) || isRestaurantMode;
-  const hoursStatus = OrderFlowService.checkBusinessHours(commerceCfg);
+  const { bot, template, commerceProfile: profile } = botConfig;
+  const opCfg = AgentAIClient.getOperationConfig(botConfig, 'catalog');
+  const hoursStatus = CartStateService.checkBusinessHours(bot.commerceConfig || {});
 
-  const existingOrder = session?.metadata?.pendingOrder || {
-    items: [],
-    deliveryMode: null,
-    address: '',
-    paymentMethod: '',
-    customerName: '',
-    notes: ''
-  };
+  // Cargar carrito unificado (compartido con OrderFlowService)
+  const cartState = CartStateService.load(session, userContact);
 
   const customerName =
     entities.customerName ||
-    existingOrder.customerName ||
+    cartState.customerName ||
     session?.leadData?.name ||
     userContact?.name ||
     '';
@@ -55,28 +47,32 @@ async function handleCatalog({
     cleanLower.includes('vaciar carrito') ||
     cleanLower.includes('borrar carrito')
   ) {
-    if (sessionId) {
-      ChatSessionRepository.updateMetadata(sessionId, { pendingOrder: null }).catch(() => {});
-    }
+    await CartStateService.clear(sessionId, cartState);
     return {
-      reply: `🗑️ Tu carrito en *${bot.name}* quedó vacío. Cuando quieras armar un nuevo pedido, dime qué deseas ver del ${template?.catalogLabel || (isRestaurantMode ? 'menú' : 'catálogo')}.`,
+      reply:
+        profile.messages?.cartCleared ||
+        `🗑️ Tu carrito en *${bot.name}* quedó vacío. Cuando quieras armar un nuevo pedido, dime qué deseas ver del ${template?.catalogLabel || 'catálogo'}.`,
       action: 'CART_CLEARED',
       actionData: {},
       interactiveOptions: null
     };
   }
 
-  // 1. Actualizar borrador del carrito multi-producto
-  const draftOrder = {
-    items: Array.isArray(existingOrder.items) ? [...existingOrder.items] : [],
-    deliveryMode: entities.deliveryMode || existingOrder.deliveryMode || null,
-    address: entities.address || existingOrder.address || '',
-    paymentMethod: entities.paymentMethod || existingOrder.paymentMethod || '',
-    customerName: customerName || existingOrder.customerName || '',
-    notes: entities.orderNotes
-      ? [existingOrder.notes, entities.orderNotes].filter(Boolean).join(' | ')
-      : existingOrder.notes || ''
-  };
+  // 1. Actualizar carrito unificado con cualquier ítem o dato nuevo detectado por la IA
+  const resolvedDelivery = entities.deliveryMode
+    ? CartStateService.resolveDeliveryMode(profile, entities.deliveryMode)
+    : null;
+  const resolvedPayment = entities.paymentMethod
+    ? CartStateService.resolvePaymentMethod(profile, entities.paymentMethod)
+    : null;
+
+  if (resolvedDelivery) cartState.deliveryMode = resolvedDelivery.id;
+  if (entities.address) cartState.address = entities.address;
+  if (resolvedPayment) cartState.paymentMethod = resolvedPayment.id;
+  if (customerName) cartState.customerName = customerName;
+  if (entities.orderNotes) {
+    cartState.notes = [cartState.notes, entities.orderNotes].filter(Boolean).join(' | ');
+  }
 
   const incomingItems = [];
   if (Array.isArray(entities.items) && entities.items.length > 0) {
@@ -109,21 +105,15 @@ async function handleCatalog({
           { limit: 1 }
         );
         const matched = matches[0];
-        if (matched && (skipStock || matched.available || (Number(matched.stock) || 0) > 0)) {
-          const idx = draftOrder.items.findIndex(
-            (i) => i.sku === matched.sku && (i.notes || '') === (reqItem.notes || '')
-          );
-          if (idx >= 0) {
-            draftOrder.items[idx].quantity += reqItem.quantity;
-          } else {
-            draftOrder.items.push({
-              sku: matched.sku,
-              name: matched.name,
-              unitPrice: Number(matched.price) || 0,
-              quantity: reqItem.quantity,
-              ...(reqItem.notes ? { notes: reqItem.notes } : {})
-            });
-          }
+        if (matched && (profile.skipStockDeduction || matched.available || (Number(matched.stock) || 0) > 0)) {
+          CartStateService.addItem(cartState, {
+            sku: matched.sku,
+            name: matched.name,
+            unitPrice: Number(matched.price) || 0,
+            quantity: reqItem.quantity,
+            notes: reqItem.notes || ''
+          });
+          cartState.step = 'CART_OPTIONS';
           cartUpdated = true;
         }
       } catch (resolveErr) {
@@ -135,71 +125,85 @@ async function handleCatalog({
   if (
     sessionId &&
     (cartUpdated ||
-      entities.deliveryMode ||
+      resolvedDelivery ||
       entities.address ||
-      entities.paymentMethod ||
+      resolvedPayment ||
       entities.orderNotes ||
       entities.customerName)
   ) {
-    ChatSessionRepository.updateMetadata(sessionId, { pendingOrder: draftOrder }).catch(() => {});
+    await CartStateService.save(sessionId, cartState);
   }
 
-  // 2. Confirmación directa de pedido con validación de horario y dirección
-  if (intent === 'ORDER' && entities.confirmAction && draftOrder.items.length > 0) {
+  // 2. Confirmación directa de pedido con validación declarativa de entrega y horario
+  if (intent === 'ORDER' && entities.confirmAction && cartState.items.length > 0) {
     if (!hoursStatus.isOpen) {
       return {
-        reply: `⏰ En este momento *${bot.name}* está cerrado para recibir pedidos.\n\n${hoursStatus.reason}\n\nGuardamos tu carrito para que puedas confirmarlo apenas abramos.`,
+        reply:
+          profile.messages?.closed ||
+          `⏰ En este momento *${bot.name}* está cerrado para recibir pedidos.\n\n${hoursStatus.reason}\n\nGuardamos tu carrito para que puedas confirmarlo apenas abramos.`,
         action: 'OUTSIDE_BUSINESS_HOURS',
         actionData: { scheduleLabel: hoursStatus.scheduleLabel },
         interactiveOptions: null
       };
     }
 
-    const finalDeliveryMode = draftOrder.deliveryMode || 'domicilio';
-    if (finalDeliveryMode === 'domicilio' && !draftOrder.address) {
+    const activeDeliveryObj =
+      CartStateService.resolveDeliveryMode(profile, cartState.deliveryMode) ||
+      profile.deliveryModes[0] ||
+      null;
+
+    if (activeDeliveryObj?.requiresAddress && !cartState.address) {
       return {
-        reply: `¡Casi listo! Para confirmar tu pedido a *domicilio* en *${bot.name}*, indícame por favor tu *dirección completa y barrio* 📍.`,
+        reply:
+          profile.messages?.askAddress ||
+          `¡Casi listo! Para confirmar tu pedido (${activeDeliveryObj.shortLabel}) en *${bot.name}*, indícame por favor tu *dirección completa y barrio* 📍.`,
         action: 'NEED_ADDRESS',
-        actionData: { pendingOrder: draftOrder },
+        actionData: { cartState },
         interactiveOptions: null
       };
     }
 
+    const defaultPaymentId = profile.paymentMethods[0]?.id || 'contra_entrega';
+
     try {
       const order = await CatalogService.createOrderWithStockDeduction(bot, {
-        items: draftOrder.items,
-        customerName: draftOrder.customerName || 'Cliente WhatsApp',
+        items: cartState.items,
+        customerName: cartState.customerName || 'Cliente WhatsApp',
         customerPhone,
-        deliveryMode: finalDeliveryMode,
-        address: draftOrder.address || '',
-        paymentMethod: draftOrder.paymentMethod || 'contra_entrega',
-        notes: draftOrder.notes || message,
+        deliveryMode: activeDeliveryObj?.id || 'domicilio',
+        address: cartState.address || activeDeliveryObj?.pickupAddress || '',
+        paymentMethod: cartState.paymentMethod || defaultPaymentId,
+        notes: cartState.notes || message,
         channel,
         sessionId
       });
 
-      if (sessionId) {
-        ChatSessionRepository.updateMetadata(sessionId, { pendingOrder: null }).catch(() => {});
-      }
+      await CartStateService.completeOrder(sessionId, cartState, order.orderId);
 
       const itemsLines = order.items
         .map(
           (i) =>
-            `• ${i.quantity}x *${i.name}* — $${i.lineTotal.toLocaleString('es-CO')}${
+            `• ${i.quantity}x *${i.name}* — ${CartStateService.formatMoney(i.lineTotal, profile)}${
               i.notes ? ` _(${i.notes})_` : ''
             }`
         )
         .join('\n');
-      const deliveryLine = order.deliveryFee > 0 ? `$${order.deliveryFee.toLocaleString('es-CO')}` : 'GRATIS';
-      const etaLine = commerceCfg.deliveryEta ? `\n• *Tiempo estimado:* ${commerceCfg.deliveryEta}` : '';
-      const closingLine =
-        template?.confirmClosing ||
-        (isRestaurantMode
-          ? 'Tu pedido ya pasó a cocina/despacho 🍕🔥. ¡Gracias por tu compra!'
-          : 'Nuestro equipo ya recibió tu pedido y coordinará tu entrega.');
+      const deliveryLine =
+        order.deliveryFee > 0 ? CartStateService.formatMoney(order.deliveryFee, profile) : 'GRATIS';
+      const etaLine = profile.deliveryEta ? `\n• *Tiempo estimado:* ${profile.deliveryEta}` : '';
+      const payObj = CartStateService.resolvePaymentMethod(profile, order.paymentMethod);
+      const closingLine = profile.messages?.confirmClosing || template?.confirmClosing || '';
 
       return {
-        reply: `✅ *¡Pedido registrado en ${bot.name}!*\n\n• *Pedido:* #${order.orderId}\n${itemsLines}\n• *Subtotal:* $${order.subtotal.toLocaleString('es-CO')}\n• *Domicilio:* ${deliveryLine}\n• *Total:* *$${order.total.toLocaleString('es-CO')}*\n• *Entrega:* ${order.deliveryMode}${order.address ? ` (${order.address})` : ''}\n• *Pago:* ${order.paymentMethod}${etaLine}\n\n${closingLine}`,
+        reply: `✅ *¡Pedido registrado en ${bot.name}!*\n\n• *Pedido:* #${order.orderId}\n${itemsLines}\n• *Subtotal:* ${CartStateService.formatMoney(
+          order.subtotal,
+          profile
+        )}\n• *Envío:* ${deliveryLine}\n• *Total:* *${CartStateService.formatMoney(
+          order.total,
+          profile
+        )}*\n• *Entrega:* ${activeDeliveryObj?.shortLabel || order.deliveryMode}${
+          order.address ? ` (${order.address})` : ''
+        }\n• *Pago:* ${payObj?.label || order.paymentMethod}${etaLine}\n\n${closingLine}`,
         action: 'ORDER_CREATED',
         actionData: { order },
         interactiveOptions: null
@@ -225,10 +229,12 @@ async function handleCatalog({
     products = await CatalogService.searchProductsForBot(bot, searchTerm, {
       vehicle: entities.vehicle || '',
       partType: entities.partType || '',
-      limit: isRestaurantMode ? 8 : 5
+      limit: profile.isRestaurantMode ? 8 : 5
     });
     if (products.length === 0 && source.originDataType !== 'external_db') {
-      products = await CatalogService.searchProductsForBot(bot, '', { limit: isRestaurantMode ? 10 : 6 });
+      products = await CatalogService.searchProductsForBot(bot, '', {
+        limit: profile.isRestaurantMode ? 10 : 6
+      });
     }
   } catch (prodErr) {
     console.warn('[CatalogHandler] Error buscando productos:', prodErr.message);
@@ -236,38 +242,43 @@ async function handleCatalog({
 
   const catalogText =
     products.length > 0
-      ? compressProductsTable(products, isRestaurantMode ? 10 : 6)
+      ? compressProductsTable(products, profile.isRestaurantMode ? 10 : 6)
       : source.originDataType === 'external_db'
       ? 'No se encontraron coincidencias exactas en inventario externo para los términos actuales. NO inventes referencias ni precios: solicita amablemente confirmar el modelo exacto, año/cilindraje o código del producto para verificarlo.'
       : 'No hay productos registrados todavía en el catálogo de este bot.';
 
-  const cartSubtotal = draftOrder.items.reduce(
-    (sum, i) => sum + (Number(i.unitPrice) || 0) * (Number(i.quantity) || 1),
-    0
-  );
-  const freeMin = Number(commerceCfg.freeDeliveryMin) || 0;
+  const cartSubtotal = CartStateService.calcSubtotal(cartState.items);
   const cartSummaryText =
-    draftOrder.items.length > 0
-      ? `Carrito actual del cliente:\n${draftOrder.items
+    cartState.items.length > 0
+      ? `Carrito actual del cliente:\n${cartState.items
           .map(
             (i) =>
-              `- ${i.quantity}x ${i.name} ($${((Number(i.unitPrice) || 0) * i.quantity).toLocaleString('es-CO')})${
-                i.notes ? ` [Nota: ${i.notes}]` : ''
-              }`
+              `- ${i.quantity}x ${i.name} (${CartStateService.formatMoney(
+                (Number(i.unitPrice) || 0) * i.quantity,
+                profile
+              )})${i.notes ? ` [Nota: ${i.notes}]` : ''}`
           )
-          .join('\n')}\nSubtotal carrito: $${cartSubtotal.toLocaleString('es-CO')} | Entrega: ${
-          draftOrder.deliveryMode || 'Por definir'
-        } | Dirección: ${draftOrder.address || 'Por definir'} | Pago: ${
-          draftOrder.paymentMethod || 'Por definir'
+          .join('\n')}\nSubtotal carrito: ${CartStateService.formatMoney(cartSubtotal, profile)} | Entrega: ${
+          cartState.deliveryMode || 'Por definir'
+        } | Dirección: ${cartState.address || 'Por definir'} | Pago: ${
+          cartState.paymentMethod || 'Por definir'
         }`
       : 'Carrito actual: vacío.';
 
+  const deliveryModesText = profile.deliveryModes
+    .map((m) => `${m.shortLabel}${m.fee > 0 ? ` (${CartStateService.formatMoney(m.fee, profile)})` : ''}`)
+    .join(', ');
+  const paymentMethodsText = profile.paymentMethods
+    .map((m) => `${m.label}${m.instructions ? ` (${m.instructions})` : ''}`)
+    .join(', ');
+
   const paymentInfo = [
-    commerceCfg.nequiNumber ? `Nequi oficial: ${commerceCfg.nequiNumber}` : null,
-    commerceCfg.pickupAddress ? `Retiro en local: ${commerceCfg.pickupAddress}` : null,
-    commerceCfg.deliveryFee > 0 ? `Costo domicilio: $${Number(commerceCfg.deliveryFee).toLocaleString('es-CO')}` : null,
-    freeMin > 0 ? `Domicilio GRATIS desde $${freeMin.toLocaleString('es-CO')}` : null,
-    commerceCfg.deliveryEta ? `Tiempo estimado: ${commerceCfg.deliveryEta}` : null,
+    deliveryModesText ? `Entregas: ${deliveryModesText}` : null,
+    paymentMethodsText ? `Medios de pago: ${paymentMethodsText}` : null,
+    profile.freeDeliveryMin > 0
+      ? `Envío GRATIS desde ${CartStateService.formatMoney(profile.freeDeliveryMin, profile)}`
+      : null,
+    profile.deliveryEta ? `Tiempo estimado: ${profile.deliveryEta}` : null,
     !hoursStatus.isOpen
       ? `ESTADO ACTUAL: CERRADO (${hoursStatus.reason})`
       : hoursStatus.scheduleLabel
@@ -277,11 +288,14 @@ async function handleCatalog({
     .filter(Boolean)
     .join(' | ');
 
-  const prompt = `Eres el asesor de pedidos oficial de "${bot.name}"${isRestaurantMode ? ' (Restaurante / Comidas)' : ''}.
-Canal: ${channel}.
-${paymentInfo ? `Condiciones comerciales: ${paymentInfo}` : ''}
+  const styleDirectives = AgentAIClient.buildStyleDirectives(botConfig);
 
-=== ${isRestaurantMode ? 'MENÚ DISPONIBLE' : 'INVENTARIO REAL'} (USA EXCLUSIVAMENTE ESTOS PRODUCTOS Y PRECIOS) ===
+  const prompt = `Eres el asesor de pedidos oficial de "${bot.name}"${profile.isRestaurantMode ? ' (Restaurante / Comidas)' : ''}.
+Canal: ${channel}.
+Moneda: ${profile.currency}.
+${paymentInfo ? `Condiciones comerciales: ${paymentInfo}` : ''}${styleDirectives}
+
+=== ${profile.isRestaurantMode ? 'MENÚ DISPONIBLE' : 'INVENTARIO REAL'} (USA EXCLUSIVAMENTE ESTOS PRODUCTOS Y PRECIOS) ===
 ${catalogText}
 
 === ESTADO DEL CARRITO EN ESTA SESIÓN ===
@@ -291,88 +305,88 @@ Entidades detectadas: ${compactJson(entities)}
 Cliente: ${customerName || 'Aún no indicado'} | Teléfono: ${customerPhone || 'Aún no indicado'}
 
 Historial reciente:
-${compressHistory(history, { maxMessages: 5, maxCharsPerMsg: 220 })}
+${compressHistory(history, { maxMessages: opCfg.historyWindow || 5, maxCharsPerMsg: 220 })}
 
 Último mensaje del cliente: "${message}"
 
 Instrucciones obligatorias:
 1. Usa EXCLUSIVAMENTE los productos y precios mostrados arriba. NUNCA inventes productos ni precios.
-2. ${isRestaurantMode ? 'Acepta múltiples productos en el mismo pedido y notas de preparación (ej: sin cebolla, mitad y mitad). Si estamos CERRADOS, indícalo amablemente con el horario.' : 'Si un producto tiene stock 0, indica claramente que está agotado o bajo pedido.'}
-3. Si el carrito ya tiene productos, muéstrale un resumen breve con subtotal y guíalo al siguiente dato faltante: modalidad (*domicilio* o *retiro en local*), *dirección* (si es domicilio), *medio de pago* (*contra entrega* o *Nequi*${commerceCfg.nequiNumber ? ` al ${commerceCfg.nequiNumber}` : ''}), y pídele confirmar el pedido.
+2. ${profile.isRestaurantMode ? 'Acepta múltiples productos en el mismo pedido y notas de preparación (ej: sin cebolla, mitad y mitad). Si estamos CERRADOS, indícalo amablemente con el horario.' : 'Si un producto tiene stock 0 y el comercio controla stock, indica claramente que está agotado o bajo pedido.'}
+3. Si el carrito ya tiene productos, muéstrale un resumen breve con subtotal y guíalo al siguiente dato faltante según las condiciones comerciales configuradas, y pídele confirmar el pedido.
 4. Usa *asterisco simple* para negritas en WhatsApp, nunca **doble**. Sé claro, cordial y directo.`;
 
-  const availableProducts = products.filter((p) => skipStock || (Number(p.stock) || 0) > 0 || p.available);
+  // Opciones interactivas declarativas basadas en `profile.deliveryModes` y `profile.paymentMethods`
+  const availableProducts = products.filter(
+    (p) => profile.skipStockDeduction || (Number(p.stock) || 0) > 0 || p.available
+  );
   let interactiveOptions = null;
 
-  if (draftOrder.items.length > 0 && !draftOrder.deliveryMode) {
+  const selectedDeliveryObj = CartStateService.resolveDeliveryMode(profile, cartState.deliveryMode);
+  const needsDeliveryChoice = profile.deliveryModes.length > 1 && !selectedDeliveryObj;
+  const needsAddress = Boolean(selectedDeliveryObj?.requiresAddress) && !cartState.address;
+  const needsPaymentChoice = profile.paymentMethods.length > 0 && !cartState.paymentMethod;
+
+  if (cartState.items.length > 0 && needsDeliveryChoice) {
     interactiveOptions = {
-      type: 'buttons',
+      type: profile.deliveryModes.length <= 2 ? 'buttons' : 'list',
       buttonLabel: 'Modalidad de entrega',
+      sectionTitle: 'Entrega',
       items: [
-        { id: 'del_domicilio', title: '🛵 Envío a domicilio', value: 'Prefiero envío a domicilio' },
-        { id: 'del_retiro', title: '🏪 Retiro en local', value: 'Prefiero retiro en local' },
-        { id: 'cart_more', title: '➕ Ver más del menú', value: 'Quiero agregar otro producto del menú' }
+        ...profile.deliveryModes.slice(0, 2).map((m) => ({
+          id: `ord:delivery:${m.id}`,
+          title: m.label.slice(0, 20),
+          value: `Prefiero ${m.shortLabel}`
+        })),
+        { id: 'ord:add_more', title: '➕ Agregar otro', value: 'Quiero agregar otro producto' }
       ]
     };
-  } else if (draftOrder.items.length > 0 && draftOrder.deliveryMode && !draftOrder.paymentMethod) {
+  } else if (cartState.items.length > 0 && !needsAddress && needsPaymentChoice) {
     interactiveOptions = {
-      type: 'buttons',
+      type: profile.paymentMethods.length <= 3 ? 'buttons' : 'list',
       buttonLabel: 'Medio de pago',
-      items: [
-        { id: 'pay_contraentrega', title: '💵 Contra entrega', value: 'Pago contra entrega' },
-        { id: 'pay_nequi', title: '💜 Transferencia Nequi', value: 'Pago por transferencia Nequi' }
-      ]
+      sectionTitle: 'Medios de pago',
+      items: profile.paymentMethods.slice(0, 10).map((m) => ({
+        id: `ord:pay:${m.id}`,
+        title: m.label.slice(0, profile.paymentMethods.length <= 3 ? 20 : 24),
+        value: `Pago con ${m.label}`
+      }))
     };
-  } else if (
-    draftOrder.items.length > 0 &&
-    draftOrder.deliveryMode &&
-    draftOrder.paymentMethod &&
-    (draftOrder.deliveryMode === 'retiro' || Boolean(draftOrder.address))
-  ) {
+  } else if (cartState.items.length > 0 && !needsDeliveryChoice && !needsAddress && !needsPaymentChoice) {
     interactiveOptions = {
       type: 'buttons',
       buttonLabel: 'Confirmar pedido',
       items: [
-        { id: 'order_confirm', title: '✅ Confirmar pedido', value: 'Confirmar pedido' },
-        { id: 'cart_more', title: '➕ Agregar otro', value: 'Quiero agregar otro producto' },
-        { id: 'cart_clear', title: '🗑️ Vaciar carrito', value: 'Vaciar carrito' }
+        { id: 'ord:confirm', title: '✅ Confirmar pedido', value: 'Confirmar pedido' },
+        { id: 'ord:add_more', title: '➕ Agregar otro', value: 'Quiero agregar otro producto' },
+        { id: 'ord:clear', title: '🗑️ Vaciar carrito', value: 'Vaciar carrito' }
       ]
     };
   } else if (availableProducts.length > 0) {
     interactiveOptions = {
       type: availableProducts.length <= 3 ? 'buttons' : 'list',
-      buttonLabel: isRestaurantMode ? 'Elegir del menú' : 'Elegir producto',
-      sectionTitle: isRestaurantMode ? 'Menú disponible' : 'Productos disponibles',
+      buttonLabel: profile.isRestaurantMode ? 'Elegir del menú' : 'Elegir producto',
+      sectionTitle: profile.isRestaurantMode ? 'Menú disponible' : 'Productos disponibles',
       items: availableProducts.slice(0, 10).map((p) => ({
-        id: `prod_${p.sku}`,
+        id: `ord:prod:${p.sku}`,
         title: String(p.name || p.sku).slice(0, 24),
-        description: isRestaurantMode
-          ? `${p.priceFormatted || `$${Number(p.price || 0).toLocaleString('es-CO')}`}${p.description ? ` · ${p.description.slice(0, 42)}` : ''}`
-          : `${p.priceFormatted || `$${Number(p.price || 0).toLocaleString('es-CO')}`}${p.brand ? ` · ${p.brand}` : ''} · Stock: ${p.stock}`,
+        description: profile.isRestaurantMode
+          ? `${p.priceFormatted || CartStateService.formatMoney(p.price, profile)}${p.description ? ` · ${p.description.slice(0, 42)}` : ''}`
+          : `${p.priceFormatted || CartStateService.formatMoney(p.price, profile)}${p.brand ? ` · ${p.brand}` : ''} · Stock: ${p.stock}`,
         value: `Quiero agregar 1 ${p.name} (Código ${p.sku})`
       }))
     };
   }
 
   try {
-    const reply = await AIService.generateContent(
+    const reply = await AgentAIClient.generateText({
+      botConfig,
+      operation: 'catalog',
       prompt,
-      'gemini-flash-lite-latest',
-      {
-        temperature: 0.35,
-        max_output_tokens: 550
-      },
-      {
-        clientId: bot?.clientId || 'scraperlabs',
-        userId: session?.metadata?.userId || userContact?.userId || 'system',
-        resourceType: 'bot',
-        resourceId: bot?.botId || 'bot',
-        resourceName: bot?.name || bot?.botId || 'Bot',
-        operation: 'modular_catalog'
-      }
-    );
+      userId: session?.metadata?.userId || userContact?.userId || 'system',
+      resourceType: 'bot'
+    });
     return {
-      reply: reply.trim(),
+      reply,
       action: 'CATALOG_RESPONSE',
       actionData: { productsCount: products.length },
       interactiveOptions
