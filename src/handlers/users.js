@@ -131,6 +131,8 @@ const createUser = async (req, res) => {
     });
 
     const resolvedPlanConfig = getPlanConfig(plan || (enterpriseEnabled ? 'pro' : 'free'));
+    const shouldProvisionEnterprise =
+      enterpriseEnabled || resolvedPlanConfig.createsEnterpriseClient === true;
     const resolvedPlanLimits = {
       maxBots:
         planLimits && planLimits.maxBots !== undefined && !Number.isNaN(Number(planLimits.maxBots))
@@ -147,20 +149,28 @@ const createUser = async (req, res) => {
       userId: cognitoResult.userSub,
       email,
       role: userRole,
-      hasEnterpriseAccess: enterpriseEnabled,
+      hasEnterpriseAccess: shouldProvisionEnterprise,
       plan: resolvedPlanConfig.id,
       planLimits: resolvedPlanLimits,
       metadata: mergedMetadata
     });
 
-    // Asociar a empresas si fueron seleccionadas
-    if (enterpriseEnabled && Array.isArray(clientIds) && clientIds.length > 0) {
-      const uniqueClientIds = [...new Set(clientIds.filter(Boolean))];
-      for (const clientId of uniqueClientIds) {
+    // Asociar a empresas si fueron seleccionadas, o aprovisionar automáticamente con el correo en planes superiores
+    if (shouldProvisionEnterprise) {
+      const uniqueClientIds = Array.isArray(clientIds) ? [...new Set(clientIds.filter(Boolean))] : [];
+      if (uniqueClientIds.length > 0) {
+        for (const clientId of uniqueClientIds) {
+          try {
+            await ClientService.addUserToClient(clientId, email);
+          } catch (clientErr) {
+            console.warn(`[createUser] No se pudo asociar ${email} al cliente ${clientId}:`, clientErr.message);
+          }
+        }
+      } else {
         try {
-          await ClientService.addUserToClient(clientId, email);
+          await ClientService.ensureEnterpriseClientForUser(email, mergedMetadata.name || '');
         } catch (clientErr) {
-          console.warn(`[createUser] No se pudo asociar ${email} al cliente ${clientId}:`, clientErr.message);
+          console.warn(`[createUser] No se pudo aprovisionar cliente empresarial para ${email}:`, clientErr.message);
         }
       }
       try {
@@ -228,6 +238,9 @@ const updateUser = async (req, res) => {
         updates.hasEnterpriseAccess === true || updates.hasEnterpriseAccess === 'true';
     }
 
+    const autoProvisionEnterprise = updates.autoProvisionEnterprise === true;
+    delete updates.autoProvisionEnterprise;
+
     // Normalizar plan y planLimits
     if (updates.plan !== undefined) {
       const validPlan = normalizePlanId(updates.plan);
@@ -238,12 +251,15 @@ const updateUser = async (req, res) => {
         });
       }
       updates.plan = validPlan;
+      const cfg = getPlanConfig(validPlan);
       if (!updates.planLimits) {
-        const cfg = getPlanConfig(validPlan);
         updates.planLimits = {
           maxBots: cfg.maxBots,
           maxPipelines: cfg.maxPipelines
         };
+      }
+      if (cfg.createsEnterpriseClient && updates.hasEnterpriseAccess === undefined) {
+        updates.hasEnterpriseAccess = true;
       }
     }
 
@@ -334,7 +350,28 @@ const updateUser = async (req, res) => {
       updates.clientIds = desiredClientIds;
     }
 
-    const user = await userService.updateUser(userId, updates);
+    let user = await userService.updateUser(userId, updates);
+
+    // Si cambió a un plan empresarial (o se solicitó aprovisionamiento) y aún no tiene empresas asignadas,
+    // crear automáticamente el cliente empresarial con su correo electrónico.
+    const nextPlanCfg = getPlanConfig(user.plan || 'free');
+    const existingLinkedIds = Array.isArray(user.clientIds) ? user.clientIds.filter(Boolean) : [];
+    if (
+      existingUser.email &&
+      (autoProvisionEnterprise || (updates.plan !== undefined && nextPlanCfg.createsEnterpriseClient)) &&
+      user.hasEnterpriseAccess &&
+      existingLinkedIds.length === 0
+    ) {
+      try {
+        await ClientService.ensureEnterpriseClientForUser(
+          existingUser.email,
+          user.metadata?.name || user.name || ''
+        );
+        user = await userService.getUserById(userId);
+      } catch (provErr) {
+        console.warn(`[updateUser] Error aprovisionando cliente empresarial para ${existingUser.email}:`, provErr.message);
+      }
+    }
 
     res.json({
       message: 'Usuario actualizado exitosamente',

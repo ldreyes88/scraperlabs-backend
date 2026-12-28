@@ -1,6 +1,7 @@
 const CognitoService = require('../services/CognitoService');
 const UserService = require('../services/UserService');
-const { PLANS, resolveUserPlan } = require('../config/plans');
+const ClientService = require('../services/ClientService');
+const { PLANS, resolveUserPlan, getPlanConfig, normalizePlanId } = require('../config/plans');
 
 const cognitoService = new CognitoService();
 const userService = new UserService();
@@ -11,7 +12,7 @@ const userService = new UserService();
  */
 const signup = async (req, res) => {
   try {
-    const { email, password, name } = req.body;
+    const { email, password, name, plan } = req.body;
 
     // Validaciones básicas
     if (!email || !password) {
@@ -28,6 +29,9 @@ const signup = async (req, res) => {
       });
     }
 
+    const resolvedPlan = getPlanConfig(plan || PLANS.free.id);
+    const shouldCreateEnterprise = resolvedPlan.createsEnterpriseClient === true;
+
     // Registrar en Cognito
     const cognitoResult = await cognitoService.signUp(email, password, { name });
 
@@ -39,22 +43,35 @@ const signup = async (req, res) => {
       'custom:role': 'user'
     });
 
-    // Crear usuario en DynamoDB con plan Free por defecto (1 bot sin IA y sin WhatsApp)
-    const user = await userService.createUser({
+    // Crear usuario en DynamoDB según el plan elegido:
+    // - Plan Básico (free): no crea cliente empresarial
+    // - Planes superiores: habilita acceso empresarial y aprovisiona cliente automático con su correo
+    let user = await userService.createUser({
       userId: cognitoResult.userSub,
       email,
-      role: 'user', // Por defecto todos son users
-      plan: PLANS.free.id,
+      role: 'user',
+      hasEnterpriseAccess: shouldCreateEnterprise,
+      plan: resolvedPlan.id,
       planLimits: {
-        maxBots: PLANS.free.maxBots,
-        maxPipelines: PLANS.free.maxPipelines
+        maxBots: resolvedPlan.maxBots,
+        maxPipelines: resolvedPlan.maxPipelines
       },
       metadata: { name }
     });
 
+    if (shouldCreateEnterprise) {
+      try {
+        await ClientService.ensureEnterpriseClientForUser(email, name);
+        user = await userService.getUserById(user.userId);
+      } catch (clientErr) {
+        console.warn(`[signup] No se pudo aprovisionar cliente empresarial para ${email}:`, clientErr.message);
+      }
+    }
+
     res.status(201).json({
       message: 'Usuario registrado exitosamente.',
       user,
+      enterpriseProvisioned: shouldCreateEnterprise,
       requiresConfirmation: false
     });
   } catch (error) {
@@ -484,12 +501,92 @@ const getOAuthUrl = async (req, res) => {
 };
 
 /**
+ * PUT /api/auth/plan
+ * Permite al usuario autenticado mejorar o cambiar su plan desde su perfil.
+ * Si pasa de Plan Básico a un plan superior, crea automáticamente su cliente empresarial con su correo.
+ */
+const updateMyPlan = async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const { plan } = req.body || {};
+
+    const validPlanId = normalizePlanId(plan);
+    if (!validPlanId) {
+      return res.status(400).json({
+        error: 'ValidationError',
+        message: 'Plan inválido. Planes válidos: free, basic_flows, starter, pro, enterprise'
+      });
+    }
+
+    const existingUser = await userService.getUserById(userId);
+    const planConfig = getPlanConfig(validPlanId);
+    const shouldEnableEnterprise = planConfig.createsEnterpriseClient === true;
+
+    const updates = {
+      plan: planConfig.id,
+      planLimits: {
+        maxBots: planConfig.maxBots,
+        maxPipelines: planConfig.maxPipelines
+      }
+    };
+
+    if (shouldEnableEnterprise) {
+      updates.hasEnterpriseAccess = true;
+    }
+
+    let updatedUser = await userService.updateUser(userId, updates);
+    let enterpriseClientId = null;
+
+    if (shouldEnableEnterprise && existingUser.email) {
+      const existingClientIds = Array.isArray(existingUser.clientIds) ? existingUser.clientIds : [];
+      if (existingClientIds.length === 0) {
+        try {
+          const provisioned = await ClientService.ensureEnterpriseClientForUser(
+            existingUser.email,
+            existingUser.metadata?.name || existingUser.name || ''
+          );
+          enterpriseClientId = provisioned.clientId;
+          updatedUser = await userService.getUserById(userId);
+        } catch (clientErr) {
+          console.warn(`[updateMyPlan] Error aprovisionando cliente empresarial para ${existingUser.email}:`, clientErr.message);
+        }
+      } else {
+        enterpriseClientId = existingClientIds[0];
+      }
+    }
+
+    const resolvedPlan = resolveUserPlan(updatedUser);
+
+    res.json({
+      success: true,
+      message: `Tu plan ha sido actualizado a ${planConfig.name}`,
+      enterpriseClientId,
+      user: {
+        ...updatedUser,
+        plan: resolvedPlan.plan,
+        planName: resolvedPlan.planName,
+        aiEnabled: resolvedPlan.aiEnabled,
+        allowedCapabilities: resolvedPlan.allowedCapabilities,
+        allowedTemplates: resolvedPlan.allowedTemplates,
+        planLimits: resolvedPlan.planLimits
+      }
+    });
+  } catch (error) {
+    console.error('Error actualizando plan del usuario:', error);
+    res.status(500).json({
+      error: 'InternalServerError',
+      message: 'No se pudo actualizar el plan'
+    });
+  }
+};
+
+/**
  * POST /api/auth/oauth/callback
  * Intercambiar código de OAuth por tokens
  */
 const oauthCallback = async (req, res) => {
   try {
-    const { code, redirectUri } = req.body;
+    const { code, redirectUri, plan } = req.body;
 
     if (!code || !redirectUri) {
       return res.status(400).json({ 
@@ -504,6 +601,9 @@ const oauthCallback = async (req, res) => {
     // Obtener info del usuario
     const userInfo = await cognitoService.getUserInfo(tokens.accessToken);
 
+    const resolvedPlan = getPlanConfig(plan || PLANS.free.id);
+    const shouldCreateEnterprise = resolvedPlan.createsEnterpriseClient === true;
+
     // Obtener o crear usuario en DynamoDB
     let dbUser;
     try {
@@ -517,10 +617,26 @@ const oauthCallback = async (req, res) => {
           userId: userInfo.sub,
           email: userInfo.email,
           role: defaultRole,
+          hasEnterpriseAccess: shouldCreateEnterprise,
+          plan: resolvedPlan.id,
+          planLimits: {
+            maxBots: resolvedPlan.maxBots,
+            maxPipelines: resolvedPlan.maxPipelines
+          },
           metadata: {
-            oauthProvider: true
+            oauthProvider: true,
+            ...(userInfo.name ? { name: userInfo.name } : {})
           }
         });
+
+        if (shouldCreateEnterprise && userInfo.email) {
+          try {
+            await ClientService.ensureEnterpriseClientForUser(userInfo.email, userInfo.name || '');
+            dbUser = await userService.getUserById(dbUser.userId);
+          } catch (clientErr) {
+            console.warn(`[oauthCallback] Error aprovisionando cliente empresarial para ${userInfo.email}:`, clientErr.message);
+          }
+        }
       } catch (createError) {
         // Email ya registrado → crear registro vinculado con OAuth sub (para que el token funcione)
         if (createError.message === 'El email ya está registrado') {
@@ -575,6 +691,7 @@ module.exports = {
   forgotPassword,
   resetPassword,
   changePassword,
+  updateMyPlan,
   getOAuthUrl,
   oauthCallback
 };

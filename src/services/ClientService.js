@@ -240,6 +240,54 @@ class ClientService {
   }
 
   /**
+   * Asegurar un cliente empresarial automático usando el correo electrónico del usuario como clientId.
+   * Permite registrar automáticamente bots y pipelines a nombre del usuario en planes superiores al Básico.
+   */
+  async ensureEnterpriseClientForUser(userEmail, displayName = '') {
+    const normalizedEmail = String(userEmail || '').trim().toLowerCase();
+    if (!normalizedEmail) {
+      throw new Error('Campo requerido: userEmail');
+    }
+
+    const existingClient = await ClientRepository.getClientById(normalizedEmail);
+    let created = false;
+
+    if (!existingClient) {
+      const fallbackName = normalizedEmail.split('@')[0] || normalizedEmail;
+      await ClientRepository.createClient({
+        clientId: normalizedEmail,
+        clientName: String(displayName || '').trim() || fallbackName,
+        clientType: 'ai_services',
+        allowedUsers: [normalizedEmail],
+        allowedModules: [],
+        dataSource: {},
+        outputConfig: {},
+        scheduleConfig: { enabled: false },
+        isActive: true,
+        metadata: {
+          autoProvisioned: true,
+          ownerEmail: normalizedEmail
+        }
+      });
+      created = true;
+    } else if (!Array.isArray(existingClient.allowedUsers) || !existingClient.allowedUsers.includes(normalizedEmail)) {
+      await ClientRepository.addUserToClient(normalizedEmail, normalizedEmail);
+    }
+
+    try {
+      await userRepo.addClientToUser(normalizedEmail, normalizedEmail);
+    } catch (syncErr) {
+      console.warn(`[ensureEnterpriseClientForUser] No se pudo sincronizar clientId en usuario ${normalizedEmail}:`, syncErr.message);
+    }
+
+    return {
+      success: true,
+      clientId: normalizedEmail,
+      created
+    };
+  }
+
+  /**
    * Toggle estado activo de un cliente
    */
   async toggleClientStatus(clientId, isActive) {

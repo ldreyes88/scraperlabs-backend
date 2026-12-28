@@ -90,6 +90,7 @@ app.post('/api/auth/oauth/callback', authHandler.oauthCallback);
 app.get('/api/auth/me', verifyAuth, authHandler.me); // JWT o API key (usado por clientes externos como oferty)
 app.post('/api/auth/logout', verifyToken, authHandler.logout);
 app.post('/api/auth/change-password', verifyToken, authHandler.changePassword);
+app.put('/api/auth/plan', verifyToken, authHandler.updateMyPlan);
 
 // 👥 Users endpoints (solo admin)
 app.get('/api/users', verifyToken, requireRole(['admin']), usersHandler.getAllUsers);

@@ -3,7 +3,9 @@
 const PLANS = {
   free: {
     id: 'free',
-    name: 'Prueba Gratis',
+    name: 'Plan Básico',
+    priceCop: 0,
+    createsEnterpriseClient: false,
     maxBots: 1,
     maxPipelines: 0,
     aiEnabled: false,
@@ -13,15 +15,19 @@ const PLANS = {
   basic_flows: {
     id: 'basic_flows',
     name: 'Flujos Básicos',
+    priceCop: 49000,
+    createsEnterpriseClient: true,
     maxBots: 1,
     maxPipelines: 0,
     aiEnabled: false,
     allowedCapabilities: ['web_chat', 'whatsapp', 'appointments', 'catalog'],
-    allowedTemplates: ['services', 'barbershop', 'ecommerce']
+    allowedTemplates: ['services', 'barbershop', 'ecommerce', 'store', 'distributor', 'restaurant', 'hybrid']
   },
   starter: {
     id: 'starter',
     name: 'Starter IA',
+    priceCop: 79000,
+    createsEnterpriseClient: true,
     maxBots: 1,
     maxPipelines: 1,
     aiEnabled: true,
@@ -31,20 +37,24 @@ const PLANS = {
   pro: {
     id: 'pro',
     name: 'Negocio Pro',
+    priceCop: 149000,
+    createsEnterpriseClient: true,
     maxBots: 2,
     maxPipelines: 2,
     aiEnabled: true,
     allowedCapabilities: ['web_chat', 'whatsapp', 'rag_scraping', 'appointments', 'catalog', 'followups'],
-    allowedTemplates: ['services', 'barbershop', 'ecommerce']
+    allowedTemplates: ['services', 'barbershop', 'ecommerce', 'store', 'distributor', 'restaurant', 'hybrid']
   },
   enterprise: {
     id: 'enterprise',
     name: 'Empresa',
+    priceCop: 299000,
+    createsEnterpriseClient: true,
     maxBots: 5,
     maxPipelines: 5,
     aiEnabled: true,
     allowedCapabilities: ['*'],
-    allowedTemplates: ['services', 'barbershop', 'ecommerce']
+    allowedTemplates: ['services', 'barbershop', 'ecommerce', 'store', 'distributor', 'restaurant', 'hybrid']
   }
 };
 
