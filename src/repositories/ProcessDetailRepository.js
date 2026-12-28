@@ -2,6 +2,7 @@ const { dynamoDB, TABLES } = require('../config/database');
 const { PutCommand, QueryCommand, BatchWriteCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
 const { v4: uuidv4 } = require('uuid');
 const { nowColombiaISO } = require('../utils/time');
+const { sanitizeForDynamo } = require('../utils/dynamoSanitizer');
 
 class ProcessDetailRepository {
   /**
@@ -21,7 +22,7 @@ class ProcessDetailRepository {
       await dynamoDB.send(
         new PutCommand({
           TableName: TABLES.PROCESS_DETAIL,
-          Item: item
+          Item: sanitizeForDynamo(item)
         })
       );
 
@@ -63,7 +64,7 @@ class ProcessDetailRepository {
         });
 
         const putRequests = items.map(item => ({
-          PutRequest: { Item: item }
+          PutRequest: { Item: sanitizeForDynamo(item) }
         }));
 
         await dynamoDB.send(
@@ -186,7 +187,7 @@ class ProcessDetailRepository {
       if (result.data) {
         updateExpression.push('#data = :data');
         expressionAttributeNames['#data'] = 'data';
-        expressionAttributeValues[':data'] = result.data;
+        expressionAttributeValues[':data'] = sanitizeForDynamo(result.data);
       }
 
       await dynamoDB.send(
