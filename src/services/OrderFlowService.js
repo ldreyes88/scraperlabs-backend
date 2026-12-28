@@ -165,10 +165,25 @@ class OrderFlowService {
     };
   }
 
+  static selectChatProducts(allProducts = [], tpl) {
+    const available = (allProducts || []).filter(
+      (p) => tpl.skipStockDeduction || p.available || (Number(p.stock) || 0) > 0
+    );
+    const featured = available.filter((p) => Boolean(p.featured));
+    const list = (featured.length > 0 ? featured : available).sort(
+      (a, b) => (Number(b.priority) || 0) - (Number(a.priority) || 0) || String(a.name || '').localeCompare(String(b.name || ''))
+    );
+    return {
+      list,
+      allAvailable: available,
+      isFilteredByFeatured: featured.length > 0 && featured.length < available.length
+    };
+  }
+
   static async buildProductPickerResponse(bot, page = 0, introText = null) {
     const tpl = resolveBotTemplate(bot);
-    const allProducts = await CatalogService.searchProductsForBot(bot, '', { limit: 40 });
-    const available = allProducts.filter((p) => tpl.skipStockDeduction || p.available || (Number(p.stock) || 0) > 0);
+    const allProducts = await CatalogService.searchProductsForBot(bot, '', { limit: 60 });
+    const { list: available, isFilteredByFeatured } = this.selectChatProducts(allProducts, tpl);
 
     if (available.length === 0) {
       return {
@@ -203,18 +218,22 @@ class OrderFlowService {
       });
     }
 
+    const extraSearchHint = isFilteredByFeatured
+      ? `\n\n_Estos son nuestros ${tpl.itemPlural} destacados ⭐. Si buscas otro, escríbeme su nombre._`
+      : '';
+
     return {
       reply:
-        introText ||
-        `Elige el ${tpl.itemLabel} de *${bot.name}* que deseas agregar a tu carrito${
-          totalPages > 1 ? ` (página ${safePage + 1}/${totalPages})` : ''
-        }:`,
+        (introText ||
+          `Elige el ${tpl.itemLabel} de *${bot.name}* que deseas agregar a tu carrito${
+            totalPages > 1 ? ` (página ${safePage + 1}/${totalPages})` : ''
+          }:`) + extraSearchHint,
       action: 'ORDER_FLOW_PICK_PRODUCT',
-      actionData: { step: 'PICK_PRODUCT', page: safePage, totalProducts: available.length },
+      actionData: { step: 'PICK_PRODUCT', page: safePage, totalProducts: available.length, isFilteredByFeatured },
       interactiveOptions: {
         type: 'list',
         buttonLabel: `Elegir ${tpl.itemLabel}`.slice(0, 20),
-        sectionTitle: `${tpl.catalogTitle} disponible`.slice(0, 24),
+        sectionTitle: isFilteredByFeatured ? '⭐ Productos destacados' : `${tpl.catalogTitle} disponible`.slice(0, 24),
         items: listItems
       }
     };
@@ -365,8 +384,8 @@ class OrderFlowService {
       norm === 'precios' ||
       norm === 'ver precios'
     ) {
-      const products = await CatalogService.searchProductsForBot(bot, '', { limit: 25 });
-      const available = products.filter((p) => tpl.skipStockDeduction || p.available || (Number(p.stock) || 0) > 0);
+      const products = await CatalogService.searchProductsForBot(bot, '', { limit: 60 });
+      const { list: available, isFilteredByFeatured } = this.selectChatProducts(products, tpl);
       flow.step = 'MENU';
       await this.saveFlow(sessionId, flow);
 
@@ -401,10 +420,14 @@ class OrderFlowService {
         .filter(Boolean)
         .join('\n');
 
+      const featuredNote = isFilteredByFeatured
+        ? `\n\n_Mostrando nuestros ${available.length} ${tpl.itemPlural} destacados ⭐. Si buscas otro específico, escríbeme su nombre._`
+        : '';
+
       return {
-        reply: `Este es el ${tpl.catalogLabel} de *${bot.name}*:\n\n${listText}${
+        reply: `Este es el ${tpl.catalogLabel}${isFilteredByFeatured ? ' destacado ⭐' : ''} de *${bot.name}*:\n\n${listText}${
           extras ? `\n\n${extras}` : ''
-        }\n\n¿Deseas agregar ${tpl.itemPlural} a tu pedido?`,
+        }${featuredNote}\n\n¿Deseas agregar ${tpl.itemPlural} a tu pedido?`,
         action: 'ORDER_FLOW_CATALOG',
         actionData: { count: available.length },
         interactiveOptions: {
@@ -530,20 +553,61 @@ class OrderFlowService {
       };
     }
 
-    // 2. Selección directa de producto (por botón/lista `ord:prod:<SKU>` o `prod_<SKU>`)
+    // 2. Selección directa de producto (por botón/lista `ord:prod:<SKU>` o `prod_<SKU>`,
+    //    en PICK_PRODUCT, o cuando el cliente escribe directamente "Quiero pedir Berry Coffee" desde MENU/CART_OPTIONS)
     const skuFromBtn = replyId.startsWith('ord:prod:')
       ? replyId.replace('ord:prod:', '')
       : replyId.startsWith('prod_')
       ? replyId.replace('prod_', '')
       : null;
 
-    if (skuFromBtn || flow.step === 'PICK_PRODUCT') {
-      const allProducts = await CatalogService.searchProductsForBot(bot, '', { limit: 40 });
+    const looksLikeDirectOrder =
+      !rawText.includes('?') &&
+      /\b(quiero|pedir|comprar|dame|agregar|agrega|anadir|añadir|necesito|llevo|encargar|apartar)\b/i.test(norm);
+
+    if (
+      skuFromBtn ||
+      flow.step === 'PICK_PRODUCT' ||
+      (looksLikeDirectOrder && (flow.step === 'MENU' || flow.step === 'CART_OPTIONS'))
+    ) {
+      const allProducts = await CatalogService.searchProductsForBot(bot, '', { limit: 60 });
       const chosen = skuFromBtn
         ? allProducts.find((p) => String(p.sku).toUpperCase() === skuFromBtn.toUpperCase())
-        : allProducts.find((p) => norm === normalizeText(p.name) || norm.includes(normalizeText(p.name)));
+        : allProducts.find((p) => {
+            const pNorm = normalizeText(p.name);
+            return pNorm.length >= 3 && (norm === pNorm || norm.includes(pNorm));
+          });
 
       if (chosen) {
+        // Si el cliente ya escribió una cantidad explícita (ej. "Quiero pedir 2 Berry Coffee"), agregar directo al carrito
+        const explicitQtyMatch = !skuFromBtn
+          ? norm.match(/\b([1-9]\d?)\s+(?:x\s+)?[a-z]/i)
+          : null;
+        const explicitQty = explicitQtyMatch ? parseInt(explicitQtyMatch[1], 10) : null;
+
+        if (explicitQty && explicitQty > 0 && explicitQty <= 99) {
+          const idx = flow.cart.findIndex((i) => i.sku === chosen.sku);
+          if (idx >= 0) {
+            flow.cart[idx].quantity += explicitQty;
+          } else {
+            flow.cart.push({
+              sku: chosen.sku,
+              name: chosen.name,
+              unitPrice: Number(chosen.price) || 0,
+              quantity: explicitQty
+            });
+          }
+          flow.pendingProduct = null;
+          flow.step = 'CART_OPTIONS';
+          await this.saveFlow(sessionId, flow);
+          return this.buildCartSummaryResponse(
+            bot,
+            flow,
+            `✅ Agregado al carrito: *${explicitQty}x ${chosen.name}*.`
+          );
+        }
+
+        // Si NO especificó cantidad (ej. "Quiero pedir Berry Coffee"), preguntar cantidad con botones 1 / 2 / 3
         flow.pendingProduct = {
           sku: chosen.sku,
           name: chosen.name,

@@ -323,6 +323,14 @@ class BotRecordRepository {
       unit: String(productData.unit || 'unidad').trim(),
       imageUrl: productData.imageUrl || '',
       active: productData.active !== false,
+      featured:
+        productData.featured !== undefined
+          ? Boolean(productData.featured)
+          : Boolean(existing?.featured),
+      priority:
+        productData.priority !== undefined
+          ? Number(productData.priority) || 0
+          : Number(existing?.priority) || 0,
       gsi1pk: `BOT#${botId}#CAT#${String(productData.category || 'general').toLowerCase()}`,
       gsi1sk: `PROD#${sku}`,
       createdAt: existing?.createdAt || now,
