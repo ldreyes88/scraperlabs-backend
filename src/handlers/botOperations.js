@@ -3,6 +3,10 @@ const BotRepository = require('../repositories/BotRepository');
 const BotRecordRepository = require('../repositories/BotRecordRepository');
 const BookingService = require('../services/BookingService');
 const CatalogService = require('../services/CatalogService');
+const AIService = require('../services/AIService');
+const PaymentService = require('../services/PaymentService');
+const AgentAIClient = require('../services/orchestrator/AgentAIClient');
+const { sanitizePaymentConfig, mergePaymentConfig } = require('../utils/paymentConfigSanitizer');
 const { nowColombiaISO } = require('../utils/time');
 const { hasCapability } = require('../config/plans');
 
@@ -33,13 +37,30 @@ exports.getOperationsConfig = async (req, res, next) => {
     const { botId } = req.params;
     const bot = await ensureBotAccess(req, botId);
 
+    const resolvedAiConfig = AgentAIClient.resolveAIConfig(bot);
+    const planAllowsAI = !req.tenant || req.tenant.isAdmin || Boolean(req.tenant.aiEnabled);
+
     return res.json({
       success: true,
       data: {
         botId: bot.botId,
+        clientId: bot.clientId || 'scraperlabs',
         name: bot.name,
         template: bot.template || 'services',
         capabilities: Array.isArray(bot.capabilities) ? bot.capabilities : [],
+        aiEnabled: bot.aiEnabled !== false,
+        planAllowsAI,
+        aiConfig: resolvedAiConfig,
+        paymentConfig: sanitizePaymentConfig(bot.paymentConfig),
+        leadConfig: bot.leadConfig || {
+          requiredFields: ['name', 'project', 'email', 'phone'],
+          notifyOnFields: ['email', 'targetUrl', 'projectSummary', 'company'],
+          fieldLabels: {},
+          maxLines: 6
+        },
+        liveCommerceConfig: bot.liveCommerceConfig || null,
+        availableAIProviders: AIService.listProviders(),
+        availablePaymentProviders: PaymentService.listProviders(),
         bookingConfig: bot.bookingConfig || {
           timezone: 'America/Bogota',
           slotIntervalMin: 30,
@@ -87,9 +108,19 @@ exports.getOperationsConfig = async (req, res, next) => {
 exports.updateOperationsConfig = async (req, res, next) => {
   try {
     const { botId } = req.params;
-    await ensureBotAccess(req, botId);
+    const existingBot = await ensureBotAccess(req, botId);
 
-    const { template, capabilities, bookingConfig, commerceConfig, followUpConfig } = req.body || {};
+    const {
+      template,
+      capabilities,
+      bookingConfig,
+      commerceConfig,
+      followUpConfig,
+      aiConfig,
+      paymentConfig,
+      leadConfig,
+      liveCommerceConfig
+    } = req.body || {};
     const tenant = req.tenant;
 
     if (tenant && !tenant.isAdmin) {
@@ -148,6 +179,33 @@ exports.updateOperationsConfig = async (req, res, next) => {
     if (bookingConfig !== undefined) updatePayload.bookingConfig = bookingConfig;
     if (commerceConfig !== undefined) updatePayload.commerceConfig = commerceConfig;
     if (followUpConfig !== undefined) updatePayload.followUpConfig = followUpConfig;
+    if (leadConfig !== undefined) updatePayload.leadConfig = leadConfig;
+    if (liveCommerceConfig !== undefined) updatePayload.liveCommerceConfig = liveCommerceConfig;
+
+    if (aiConfig !== undefined) {
+      const planAllowsAI = !tenant || tenant.isAdmin || Boolean(tenant.aiEnabled);
+      const nextAiConfig = planAllowsAI
+        ? { ...aiConfig }
+        : { ...aiConfig, enabled: false, mode: 'off' };
+      const isOff = nextAiConfig.enabled === false || nextAiConfig.mode === 'off';
+      nextAiConfig.enabled = !isOff;
+      nextAiConfig.mode = isOff ? 'off' : (['hybrid', 'full'].includes(nextAiConfig.mode) ? nextAiConfig.mode : 'hybrid');
+      updatePayload.aiConfig = nextAiConfig;
+      updatePayload.aiEnabled = !isOff;
+      if (nextAiConfig.guardrails?.restrictedReply !== undefined) {
+        updatePayload.restrictedReply = nextAiConfig.guardrails.restrictedReply;
+      }
+      if (nextAiConfig.guardrails?.hideArchitecture !== undefined) {
+        updatePayload.hideArchitecture = Boolean(nextAiConfig.guardrails.hideArchitecture);
+      }
+      if (nextAiConfig.guardrails?.restrictOffTopic !== undefined) {
+        updatePayload.restrictOffTopic = Boolean(nextAiConfig.guardrails.restrictOffTopic);
+      }
+    }
+
+    if (paymentConfig !== undefined) {
+      updatePayload.paymentConfig = mergePaymentConfig(existingBot.paymentConfig, paymentConfig);
+    }
 
     const updated = await BotRepository.update(botId, updatePayload);
 
@@ -158,6 +216,9 @@ exports.updateOperationsConfig = async (req, res, next) => {
         botId: updated.botId,
         template: updated.template,
         capabilities: updated.capabilities || [],
+        aiEnabled: updated.aiEnabled !== false,
+        aiConfig: AgentAIClient.resolveAIConfig(updated),
+        paymentConfig: sanitizePaymentConfig(updated.paymentConfig),
         bookingConfig: updated.bookingConfig,
         commerceConfig: updated.commerceConfig,
         followUpConfig: updated.followUpConfig

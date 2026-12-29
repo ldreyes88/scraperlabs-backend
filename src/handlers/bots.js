@@ -5,6 +5,7 @@ const BotTrainingService = require('../services/BotTrainingService');
 const S3MediaService = require('../services/S3MediaService');
 const WhatsAppService = require('../services/WhatsAppService');
 const { hasCapability } = require('../config/plans');
+const { sanitizePaymentConfig, mergePaymentConfig } = require('../utils/paymentConfigSanitizer');
 const { successResponse, errorResponse } = require('../utils/response');
 
 const canAccessBot = (tenant, bot) => {
@@ -84,7 +85,10 @@ exports.getBot = async (req, res, next) => {
 
     return res.json({
       success: true,
-      data: bot
+      data: {
+        ...bot,
+        ...(bot.paymentConfig ? { paymentConfig: sanitizePaymentConfig(bot.paymentConfig) } : {})
+      }
     });
   } catch (error) {
     next(error);
@@ -479,6 +483,10 @@ exports.updateBot = async (req, res, next) => {
       };
     }
 
+    if (payload.paymentConfig !== undefined) {
+      payload.paymentConfig = mergePaymentConfig(existing?.paymentConfig, payload.paymentConfig);
+    }
+
     // Preservar siempre configuraciones modulares/declarativas si un formulario parcial no las envió
     const preservedFields = [
       'template',
@@ -502,7 +510,10 @@ exports.updateBot = async (req, res, next) => {
 
     return res.json({
       success: true,
-      data: updated,
+      data: {
+        ...updated,
+        ...(updated.paymentConfig ? { paymentConfig: sanitizePaymentConfig(updated.paymentConfig) } : {})
+      },
       message: `Bot ${botId} actualizado exitosamente`
     });
   } catch (error) {
