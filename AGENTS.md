@@ -1,5 +1,6 @@
 # Estándares Específicos: ScraperLabs Backend (@sb)
 - Ámbito: `/Users/ldreyes/Documents/Proyectos/github/scraperlabs-backend` (Tags: `@sb`, `scraper back`, `scraperlabs backend`).
+- **Enfoque Dual-Web (Obligatorio):** Todo nuevo desarrollo de producto (endpoints, flujos, configuraciones, canales/branding, CORS, webhooks o integraciones) debe diseñarse y soportarse pensando en **las dos webs**: `scraperlabs-web` (`scraperlabs.com.co`, `:3001`) y `agentylabs-web` (`/Users/ldreyes/Documents/Proyectos/github/agentylabs-web`, `agentylabs.com.co`, `:3006`), sin romper la operación actual de `scraperlabs.com.co`, `oferty.com.co` ni `influenty.com`.
 - Node.js >= 22 (ES6+), Express / AWS Lambda.
 - Flujo en Capas:
   - `src/handlers/`: Controladores HTTP, validación y respuestas estándar (`src/utils/response.js`).

@@ -36,11 +36,14 @@ const whitelist = [
   'https://www.scraperlabs.com.co',
   'https://scraperlab.com.co',
   'https://www.scraperlab.com.co',
+  'https://agentylabs.com.co',
+  'https://www.agentylabs.com.co',
   'http://localhost:5173', // Vite default dev port
   'http://localhost:3000', // Next.js default dev port
-  'http://localhost:3001', // Frontend port alternativo
+  'http://localhost:3001', // ScraperLabs Web local port
   'http://localhost:3002', // Oferty Backend local port
-  'http://localhost:3003'  // Oferty Web local port
+  'http://localhost:3003', // Oferty Web local port
+  'http://localhost:3006'  // AgentyLabs Web local port
 ];
 
 const corsOptions = {

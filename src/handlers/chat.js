@@ -41,12 +41,38 @@ exports.sendMessage = async (req, res, next) => {
  */
 exports.saveLead = async (req, res, next) => {
   try {
-    const { sessionId, leadData } = req.body;
+    const {
+      sessionId,
+      leadData,
+      botId = 'scrapy',
+      channel = 'web',
+      clientId = null,
+      source = null
+    } = req.body;
 
     if (!sessionId || !leadData) {
       return res.status(400).json({
         success: false,
         message: 'sessionId y leadData son requeridos'
+      });
+    }
+
+    const existingSession = await ChatSessionRepository.getById(sessionId);
+    if (!existingSession) {
+      const bot = await BotRepository.getById(botId).catch(() => null);
+      const summary = leadData?.projectSummary || leadData?.message || '';
+      await ChatSessionRepository.create({
+        sessionId,
+        botId,
+        clientId: clientId || bot?.clientId || 'scraperlabs',
+        channel,
+        messages: summary
+          ? [{ role: 'user', content: summary, timestamp: new Date().toISOString() }]
+          : [],
+        metadata: {
+          source: source || channel || 'web_form',
+          siteId: req.headers['x-site-id'] || channel || 'scraperlabs'
+        }
       });
     }
 
