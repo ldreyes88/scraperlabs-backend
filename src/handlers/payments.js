@@ -6,6 +6,7 @@
  */
 const PaymentService = require('../services/PaymentService');
 const BotRepository = require('../repositories/BotRepository');
+const { normalizePlanId, getPlanConfig } = require('../config/plans');
 const { registerBotPaymentListeners } = require('../services/orchestrator/paymentListeners');
 
 // Asegurar que los listeners de dominio estén conectados en Lambda cold start
@@ -180,6 +181,88 @@ exports.approveManual = async (req, res, next) => {
       success: true,
       data: result.payment,
       alreadyApproved: result.alreadyApproved
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Checkout agnóstico para pago de planes SaaS (`POST /api/payments/plan-checkout`).
+ * Calcula el precio oficial en el servidor desde `plans.js` (nunca confía en montos del cliente)
+ * y genera el link/referencia de pago con Wompi, Bold o Manual. Al aprobarse el webhook,
+ * el listener `plan_upgrade` activa el plan y aprovisiona la empresa automáticamente.
+ */
+exports.createPlanCheckout = async (req, res, next) => {
+  try {
+    const userId = req.user?.userId;
+    const userEmail = req.user?.email || '';
+    const userName = req.user?.name || userEmail;
+    const { plan, provider: requestedProvider, redirectUrl = null, billingCycle = 'monthly' } = req.body || {};
+
+    if (!userId) {
+      return res.status(401).json({ success: false, message: 'Sesión de usuario requerida' });
+    }
+
+    const validPlanId = normalizePlanId(plan);
+    if (!validPlanId || validPlanId === 'free') {
+      return res.status(400).json({
+        success: false,
+        message: 'Plan de pago inválido. Planes de pago válidos: basic_flows, starter, pro, enterprise'
+      });
+    }
+
+    const planConfig = getPlanConfig(validPlanId);
+    const amount = Number(planConfig.priceCop) || 0;
+    if (amount <= 0) {
+      return res.status(400).json({ success: false, message: `El plan ${planConfig.name} no requiere pago` });
+    }
+
+    // Selección automática de pasarela de plataforma: explícita > PLATFORM_PAYMENT_PROVIDER > Wompi/Bold configurada > manual
+    const available = PaymentService.listProviders();
+    const configuredOnline = available.find((p) => p.supportsWebhooks && p.configured)?.provider;
+    const provider =
+      requestedProvider ||
+      process.env.PLATFORM_PAYMENT_PROVIDER ||
+      configuredOnline ||
+      'manual';
+
+    const intent = await PaymentService.createPaymentIntent({
+      tenantId: 'scraperlabs_platform',
+      provider,
+      referenceType: 'plan_upgrade',
+      referenceId: `${userId}:${planConfig.id}`,
+      amount,
+      currency: 'COP',
+      title: `Plan ${planConfig.name} (${billingCycle})`,
+      description: `Suscripción ${planConfig.name} para ${userEmail || userId}`,
+      customer: {
+        name: userName,
+        email: userEmail
+      },
+      redirectUrl: redirectUrl || process.env.PLATFORM_PAYMENT_REDIRECT_URL || null,
+      metadata: {
+        userId,
+        userEmail,
+        planId: planConfig.id,
+        planName: planConfig.name,
+        billingCycle
+      }
+    });
+
+    return res.status(201).json({
+      success: true,
+      data: {
+        paymentId: intent.paymentId,
+        provider: intent.provider,
+        status: intent.status,
+        amount: intent.amount,
+        currency: intent.currency,
+        paymentUrl: intent.paymentUrl || null,
+        instructions: intent.instructions || null,
+        plan: planConfig.id,
+        planName: planConfig.name
+      }
     });
   } catch (error) {
     next(error);

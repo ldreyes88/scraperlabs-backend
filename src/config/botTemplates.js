@@ -76,8 +76,8 @@ const BOT_TEMPLATES = {
   },
   barbershop: {
     id: 'barbershop',
-    label: 'Citas y Reservas (Barbería / Salud / Spa)',
-    description: 'Agenda multi-especialista con bloqueo atómico, almuerzos y festivos de Colombia.',
+    label: 'Atención y Citas',
+    description: 'Agenda multi-profesional con bloqueo atómico, almuerzos y festivos de Colombia.',
     defaultCapabilities: ['appointments'],
     catalogLabel: 'servicios',
     catalogTitle: 'Servicios',

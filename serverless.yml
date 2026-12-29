@@ -102,6 +102,16 @@ provider:
     SES_CONFIG_SET_OFERTY: ${env:SES_CONFIG_SET_OFERTY, ''}
     SES_CONFIG_SET_INFLUENTY: ${env:SES_CONFIG_SET_INFLUENTY, ''}
     SES_CONFIG_SET_SCRAPERLABS: ${env:SES_CONFIG_SET_SCRAPERLABS, ''}
+
+    # Módulo Agnóstico de Pagos (Planes SaaS + Multi-tenant: Manual, Wompi, Bold)
+    PAYMENTS_TABLE_NAME: ${env:PAYMENTS_TABLE_NAME, 'ScraperLab-BotRecords'}
+    PLATFORM_PAYMENT_PROVIDER: ${env:PLATFORM_PAYMENT_PROVIDER, ''}
+    PLATFORM_PAYMENT_REDIRECT_URL: ${env:PLATFORM_PAYMENT_REDIRECT_URL, 'https://scraperlabs.com.co/admin/profile?payment=success'}
+    WOMPI_PUBLIC_KEY: ${env:WOMPI_PUBLIC_KEY, ''}
+    WOMPI_PRIVATE_KEY: ${env:WOMPI_PRIVATE_KEY, ''}
+    WOMPI_EVENTS_SECRET: ${env:WOMPI_EVENTS_SECRET, ''}
+    BOLD_API_KEY: ${env:BOLD_API_KEY, ''}
+    BOLD_WEBHOOK_SECRET: ${env:BOLD_WEBHOOK_SECRET, ''}
   
   iamRoleStatements:
   - Effect: Allow

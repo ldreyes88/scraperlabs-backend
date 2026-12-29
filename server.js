@@ -281,8 +281,9 @@ app.get('/api/process/health-report', verifyAuth, requireRole(['admin']), proces
 app.get('/api/process/stats/domain/:domainId', verifyAuth, requireRole(['admin', 'api_user']), processHandler.getDomainStats);
 app.delete('/api/process/:logId', verifyAuth, requireRole(['admin']), processHandler.deleteLog);
 
-// 💳 Módulo Agnóstico de Pagos (ManualTransfer, Wompi, Bold — Links de pago + Webhooks idempotentes)
+// 💳 Módulo Agnóstico de Pagos (ManualTransfer, Wompi, Bold — Planes SaaS + Links de pago + Webhooks idempotentes)
 app.get('/api/payments/providers', verifyAuth, paymentsHandler.listProviders);
+app.post('/api/payments/plan-checkout', verifyToken, paymentsHandler.createPlanCheckout);
 app.get('/api/payments', verifyAuth, resolveTenant, paymentsHandler.listPayments);
 app.get('/api/payments/:paymentId', verifyAuth, resolveTenant, paymentsHandler.getPayment);
 app.post('/api/payments/intent', verifyAuth, resolveTenant, paymentsHandler.createIntent);
