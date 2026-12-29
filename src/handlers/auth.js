@@ -6,13 +6,44 @@ const { PLANS, resolveUserPlan, getPlanConfig, normalizePlanId } = require('../c
 const cognitoService = new CognitoService();
 const userService = new UserService();
 
+function resolveOriginChannel(req, explicitChannel) {
+  const raw = String(
+    explicitChannel ||
+      req.body?.originChannel ||
+      req.body?.channel ||
+      ''
+  )
+    .trim()
+    .toLowerCase();
+  if (raw) {
+    if (raw.includes('agenty')) return 'agentylabs-web';
+    if (raw.includes('scraper')) return 'scraperlabs-web';
+    return raw;
+  }
+
+  const siteId = String(req.headers?.['x-site-id'] || '')
+    .trim()
+    .toLowerCase();
+  if (siteId === 'agentylabs') return 'agentylabs-web';
+  if (siteId === 'scraperlabs') return 'scraperlabs-web';
+
+  const origin = String(
+    req.headers?.origin || req.headers?.referer || ''
+  ).toLowerCase();
+  if (origin.includes('agentylabs.com.co') || origin.includes('localhost:3006')) {
+    return 'agentylabs-web';
+  }
+  return 'scraperlabs-web';
+}
+
 /**
  * POST /api/auth/signup
  * Registrar nuevo usuario
  */
 const signup = async (req, res) => {
   try {
-    const { email, password, name, plan } = req.body;
+    const { email, password, name, plan, originChannel: bodyOriginChannel, channel } = req.body;
+    const originChannel = resolveOriginChannel(req, bodyOriginChannel || channel);
 
     // Validaciones básicas
     if (!email || !password) {
@@ -52,11 +83,12 @@ const signup = async (req, res) => {
       role: 'user',
       hasEnterpriseAccess: shouldCreateEnterprise,
       plan: resolvedPlan.id,
+      originChannel,
       planLimits: {
         maxBots: resolvedPlan.maxBots,
         maxPipelines: resolvedPlan.maxPipelines
       },
-      metadata: { name }
+      metadata: { name, originChannel }
     });
 
     if (shouldCreateEnterprise) {
@@ -586,7 +618,8 @@ const updateMyPlan = async (req, res) => {
  */
 const oauthCallback = async (req, res) => {
   try {
-    const { code, redirectUri, plan } = req.body;
+    const { code, redirectUri, plan, originChannel: bodyOriginChannel, channel } = req.body;
+    const originChannel = resolveOriginChannel(req, bodyOriginChannel || channel);
 
     if (!code || !redirectUri) {
       return res.status(400).json({ 
@@ -619,12 +652,14 @@ const oauthCallback = async (req, res) => {
           role: defaultRole,
           hasEnterpriseAccess: shouldCreateEnterprise,
           plan: resolvedPlan.id,
+          originChannel,
           planLimits: {
             maxBots: resolvedPlan.maxBots,
             maxPipelines: resolvedPlan.maxPipelines
           },
           metadata: {
             oauthProvider: true,
+            originChannel,
             ...(userInfo.name ? { name: userInfo.name } : {})
           }
         });

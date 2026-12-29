@@ -62,6 +62,7 @@ function registerBotPaymentListeners() {
         },
         lastPaymentId: event.paymentId,
         lastPaymentProvider: event.provider,
+        ...(event.metadata?.originChannel ? { lastPaymentChannel: event.metadata.originChannel } : {}),
         planActivatedAt: nowColombiaISO()
       };
 

@@ -26,6 +26,7 @@ const VALID_MARKETPLACES = new Set([
 const INTERNAL_HOSTS_BY_SITE = {
   oferty: ['oferty.com.co', 'oferty.co', 'localhost', '127.0.0.1'],
   scraperlabs: ['scraperlabs.com.co', 'scraperlab.com.co', 'localhost', '127.0.0.1'],
+  agentylabs: ['agentylabs.com.co', 'www.agentylabs.com.co', 'localhost', '127.0.0.1'],
   influenty: ['influenty.com.co', 'influenty.co', 'localhost', '127.0.0.1']
 };
 
@@ -81,6 +82,7 @@ function isInternalHost(h = '', siteId = 'oferty') {
 function directLabelForSite(siteId = 'oferty') {
   if (siteId === 'oferty') return 'oferty.com.co (directo)';
   if (siteId === 'scraperlabs') return 'scraperlabs.com.co (directo)';
+  if (siteId === 'agentylabs') return 'agentylabs.com.co (directo)';
   return `${siteId} (directo)`;
 }
 
@@ -499,7 +501,7 @@ class AnalyticsService {
 
     const currentDay = dayKey(nowTs);
     const currentMonth = currentDay.slice(0, 7);
-    const siteKeys = siteId === 'all' ? ['scraperlabs', 'oferty', 'influenty'] : [siteId];
+    const siteKeys = siteId === 'all' ? ['agentylabs', 'scraperlabs', 'oferty', 'influenty'] : [siteId];
 
     let totalMonthlyPageViews = 0;
     let totalMonthlyProductViews = 0;
@@ -511,6 +513,7 @@ class AnalyticsService {
 
     let siteType = 'general';
     if (siteId === 'oferty') siteType = 'ecommerce_marketplace';
+    else if (siteId === 'agentylabs') siteType = 'agenty_hub';
     else if (siteId === 'scraperlabs') siteType = 'scraper_hub';
     else if (siteId === 'influenty') siteType = 'creator_platform';
 
@@ -548,7 +551,7 @@ class AnalyticsService {
     }
 
     const isOferty = siteId === 'oferty';
-    const isScraperLabs = siteId === 'scraperlabs';
+    const isScraperLabs = siteId === 'scraperlabs' || siteId === 'agentylabs';
 
     // 2) Logs de scraping y dominios (solo relevantes cuando NO es estrictamente Oferty)
     let logs = [];
@@ -708,6 +711,7 @@ class AnalyticsService {
       month: currentMonth,
       timestamp: new Date().toISOString(),
       availableSites: [
+        { id: 'agentylabs', name: 'AgentyLabs Web' },
         { id: 'scraperlabs', name: 'ScraperLabs Hub' },
         { id: 'oferty', name: 'Oferty Colombia' },
         { id: 'influenty', name: 'Influenty' }
@@ -906,11 +910,11 @@ class AnalyticsService {
       .sort((a, b) => b.count - a.count)
       .slice(0, 50);
 
-    if (cleanSite === 'scraperlabs' && topPages.length === 0) {
+    if (['scraperlabs', 'agentylabs'].includes(cleanSite) && topPages.length === 0) {
       topPages = [
         { key: '/', count: Math.max(Math.round(totals.pageViews * 0.5), 1), page: '/', label: 'Inicio (Landing)', views: Math.max(Math.round(totals.pageViews * 0.5), 1) },
         { key: '/demo', count: totals.demoClicks, page: '/demo', label: 'Demo en Vivo', views: totals.demoClicks },
-        { key: '/servicios', count: totals.servicesViews, page: '/servicios', label: 'Servicios de Scraping', views: totals.servicesViews },
+        { key: cleanSite === 'agentylabs' ? '/productos' : '/servicios', count: totals.servicesViews, page: cleanSite === 'agentylabs' ? '/productos' : '/servicios', label: cleanSite === 'agentylabs' ? 'Soluciones AgentyLabs' : 'Servicios de Scraping', views: totals.servicesViews },
         { key: '/blog', count: totals.blogViews, page: '/blog', label: 'Blog & Guías Técnicas', views: totals.blogViews }
       ].filter(p => p.views > 0).sort((a, b) => b.views - a.views);
     }

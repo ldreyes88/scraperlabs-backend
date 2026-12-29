@@ -77,6 +77,7 @@ class UserRepository {
       ...(userData.planLimits && typeof userData.planLimits === 'object'
         ? { planLimits: userData.planLimits }
         : {}),
+      ...(userData.originChannel ? { originChannel: userData.originChannel } : {}),
       isActive: userData.isActive !== undefined ? userData.isActive : true,
       createdAt: now,
       updatedAt: now,

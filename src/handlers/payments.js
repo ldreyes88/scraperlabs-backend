@@ -193,12 +193,54 @@ exports.approveManual = async (req, res, next) => {
  * y genera el link/referencia de pago con Wompi, Bold o Manual. Al aprobarse el webhook,
  * el listener `plan_upgrade` activa el plan y aprovisiona la empresa automáticamente.
  */
+function resolvePaymentOriginChannel(req, explicitChannel) {
+  const raw = String(
+    explicitChannel ||
+      req.body?.originChannel ||
+      req.body?.channel ||
+      ''
+  )
+    .trim()
+    .toLowerCase();
+  if (raw) {
+    if (raw.includes('agenty')) return 'agentylabs-web';
+    if (raw.includes('scraper')) return 'scraperlabs-web';
+    return raw;
+  }
+
+  const siteId = String(req.headers?.['x-site-id'] || '')
+    .trim()
+    .toLowerCase();
+  if (siteId === 'agentylabs') return 'agentylabs-web';
+  if (siteId === 'scraperlabs') return 'scraperlabs-web';
+
+  const origin = String(
+    req.headers?.origin || req.headers?.referer || ''
+  ).toLowerCase();
+  if (origin.includes('agentylabs.com.co') || origin.includes('localhost:3006')) {
+    return 'agentylabs-web';
+  }
+  return 'scraperlabs-web';
+}
+
 exports.createPlanCheckout = async (req, res, next) => {
   try {
     const userId = req.user?.userId;
     const userEmail = req.user?.email || '';
     const userName = req.user?.name || userEmail;
-    const { plan, provider: requestedProvider, redirectUrl = null, billingCycle = 'monthly' } = req.body || {};
+    const {
+      plan,
+      provider: requestedProvider,
+      redirectUrl = null,
+      billingCycle = 'monthly',
+      originChannel: bodyOriginChannel,
+      channel
+    } = req.body || {};
+    const originChannel = resolvePaymentOriginChannel(req, bodyOriginChannel || channel);
+    const defaultRedirectBase =
+      originChannel === 'agentylabs-web'
+        ? 'https://agentylabs.com.co'
+        : 'https://scraperlabs.com.co';
 
     if (!userId) {
       return res.status(401).json({ success: false, message: 'Sesión de usuario requerida' });
@@ -235,18 +277,22 @@ exports.createPlanCheckout = async (req, res, next) => {
       amount,
       currency: 'COP',
       title: `Plan ${planConfig.name} (${billingCycle})`,
-      description: `Suscripción ${planConfig.name} para ${userEmail || userId}`,
+      description: `Suscripción ${planConfig.name} para ${userEmail || userId} (${originChannel})`,
       customer: {
         name: userName,
         email: userEmail
       },
-      redirectUrl: redirectUrl || process.env.PLATFORM_PAYMENT_REDIRECT_URL || null,
+      redirectUrl:
+        redirectUrl ||
+        process.env.PLATFORM_PAYMENT_REDIRECT_URL ||
+        `${defaultRedirectBase}/admin/profile?payment=return&plan=${planConfig.id}`,
       metadata: {
         userId,
         userEmail,
         planId: planConfig.id,
         planName: planConfig.name,
-        billingCycle
+        billingCycle,
+        originChannel
       }
     });
 
@@ -261,7 +307,8 @@ exports.createPlanCheckout = async (req, res, next) => {
         paymentUrl: intent.paymentUrl || null,
         instructions: intent.instructions || null,
         plan: planConfig.id,
-        planName: planConfig.name
+        planName: planConfig.name,
+        originChannel
       }
     });
   } catch (error) {

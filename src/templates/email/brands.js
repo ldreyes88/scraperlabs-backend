@@ -52,6 +52,29 @@ const DEFAULT_BRANDS = {
     accentColor: '#f97316',
     configurationSet: process.env.SES_CONFIG_SET_SCRAPERLABS || '',
     footerText: 'Notificación automática enviada por la plataforma ScraperLabs.'
+  },
+  agentylabs: {
+    brandId: 'agentylabs',
+    name: 'AgentyLabs',
+    tagline: 'Agentes de IA, automatización y datos estructurados',
+    fromName: process.env.AGENTYLABS_EMAIL_FROM_NAME || 'AgentyLabs',
+    fromEmail:
+      process.env.AGENTYLABS_EMAIL_FROM ||
+      process.env.SCRAPERLABS_EMAIL_FROM ||
+      'notificaciones@mail.scraperlabs.com.co',
+    replyTo: process.env.AGENTYLABS_EMAIL_REPLY_TO || 'contacto@scraperlabs.com.co',
+    websiteUrl: process.env.AGENTYLABS_WEB_URL || 'https://agentylabs.com.co',
+    logoUrl:
+      process.env.AGENTYLABS_LOGO_URL ||
+      'https://agentylabs.com.co/images/logo-agentylabs-circle-1024.png',
+    primaryColor: '#4f46e5',
+    accentColor: '#f97316',
+    configurationSet:
+      process.env.SES_CONFIG_SET_AGENTYLABS ||
+      process.env.SES_CONFIG_SET_SCRAPERLABS ||
+      '',
+    footerText:
+      'Notificación automática enviada por AgentyLabs, operado legalmente por ScraperLabs S.A.S.'
   }
 };
 

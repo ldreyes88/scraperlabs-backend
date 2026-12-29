@@ -49,6 +49,7 @@ class UserService {
       ...(userData.planLimits && typeof userData.planLimits === 'object'
         ? { planLimits: userData.planLimits }
         : {}),
+      ...(userData.originChannel ? { originChannel: userData.originChannel } : {}),
       metadata: userData.metadata || {}
     });
 
