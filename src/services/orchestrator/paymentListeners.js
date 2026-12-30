@@ -96,6 +96,49 @@ function registerBotPaymentListeners() {
       console.log(
         `[PaymentListeners] ✅ Plan ${planConfig.id} activado automáticamente para usuario ${userId} vía pago ${event.paymentId} (${event.provider})`
       );
+
+      if (existingUser.email) {
+        try {
+          const EmailService = require('../EmailService');
+          const originChannel = event.metadata?.originChannel || 'scraperlabs-web';
+          const isAgenty = originChannel === 'agentylabs-web';
+          const brandId = isAgenty ? 'agentylabs' : 'scraperlabs';
+          const brandName = isAgenty ? 'AgentyLabs' : 'ScraperLabs';
+          const panelBaseUrl = isAgenty ? 'https://agentylabs.com.co' : 'https://scraperlabs.com.co';
+          const fmtAmount = `$${Number(event.amount || planConfig.priceCop || 0).toLocaleString('es-CO')} COP`;
+
+          await EmailService.sendEmail({
+            brandId,
+            to: existingUser.email,
+            template: 'generic',
+            subject: `✅ Tu ${planConfig.name} ya está activo en ${brandName}`,
+            data: {
+              heading: `¡${planConfig.name} activado con éxito!`,
+              paragraphs: [
+                `Confirmamos la aprobación de tu pago (${fmtAmount}) con referencia ${event.paymentId}.`,
+                `Tu cuenta ahora cuenta con hasta ${planConfig.maxBots} agente(s) y ${planConfig.maxPipelines} pipeline(s) activos.${
+                  enterpriseClientId
+                    ? ` Además, aprovisionamos automáticamente tu espacio empresarial (${enterpriseClientId}).`
+                    : ''
+                }`
+              ],
+              ctaUrl: `${panelBaseUrl}/admin/profile?payment=success&plan=${planConfig.id}`,
+              ctaText: `Ir a mi panel en ${brandName}`
+            },
+            tags: {
+              event: 'plan_upgrade_approved',
+              planId: planConfig.id,
+              originChannel
+            }
+          });
+        } catch (emailErr) {
+          console.warn(
+            `[PaymentListeners] No se pudo enviar correo de confirmación de plan a ${existingUser.email}:`,
+            emailErr.message
+          );
+        }
+      }
+
       return { userId, plan: planConfig.id, enterpriseClientId };
     },
     'plan_upgrade_payment_approved'

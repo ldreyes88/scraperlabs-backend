@@ -1,4 +1,4 @@
-# Guía de Configuración AWS SES — Email Hub Multi-Marca (Oferty, Influenty, ScraperLabs)
+# Guía de Configuración AWS SES — Email Hub Multi-Marca (Oferty, Influenty, ScraperLabs, AgentyLabs)
 
 Esta guía cubre los pasos exactos en la consola de AWS y tu proveedor DNS (Cloudflare, Route 53, GoDaddy, Namecheap) para lograr **máxima entregabilidad (Inbox, no Spam)** con un costo de **~$0.10 USD por cada 1,000 correos**.
 
@@ -9,10 +9,11 @@ Esta guía cubre los pasos exactos en la consola de AWS y tu proveedor DNS (Clou
 Usar subdominios dedicados (`mail.*`) protege la reputación de tus dominios raíz (donde usas correos corporativos).
 
 En **AWS Console → Amazon SES → Identities → Create identity**:
-Repite para las 3 marcas:
+Repite para las 4 marcas:
 1. `mail.oferty.com.co`
 2. `mail.influenty.com`
 3. `mail.scraperlabs.com.co`
+4. `mail.agentylabs.com.co`
 
 Opciones recomendadas al crear cada identidad:
 - **Identity type:** Domain
@@ -35,7 +36,16 @@ Ejemplo para **Oferty** (`mail.oferty.com.co`):
 
 > **Nota para Cloudflare:** Todos los `CNAME` de DKIM deben estar en modo **DNS only (nube gris)**, nunca proxied (nube naranja).
 
-Repite la misma tabla cambiando el dominio para `mail.influenty.com` y `mail.scraperlabs.com.co`.
+Repite la misma tabla cambiando el dominio para `mail.influenty.com`, `mail.scraperlabs.com.co` y `mail.agentylabs.com.co`.
+
+Ejemplo exacto para **AgentyLabs** (`mail.agentylabs.com.co` en Route 53):
+
+| Tipo | Host / Nombre | Valor | Propósito |
+| :--- | :--- | :--- | :--- |
+| `CNAME` (x3) | `<token1..3>._domainkey.mail.agentylabs.com.co` | `<token1..3>.dkim.amazonses.com` | **DKIM** (Route 53 lo puede publicar automático desde SES) |
+| `MX` | `bounce.mail.agentylabs.com.co` | `10 feedback-smtp.us-east-1.amazonses.com` | **Custom MAIL FROM** |
+| `TXT` | `bounce.mail.agentylabs.com.co` | `v=spf1 include:amazonses.com ~all` | **SPF** |
+| `TXT` | `_dmarc.mail.agentylabs.com.co` | `v=DMARC1; p=quarantine; rua=mailto:dmarc@agentylabs.com.co; pct=100` | **DMARC** |
 
 ---
 
@@ -43,10 +53,11 @@ Repite la misma tabla cambiando el dominio para `mail.influenty.com` y `mail.scr
 
 Para que un rebote en una marca nunca dañe la reputación de tu cuenta AWS SES:
 
-1. En **AWS SES → Configuration sets → Create configuration set**, crea 3 sets:
+1. En **AWS SES → Configuration sets → Create configuration set**, crea 4 sets:
    - `oferty-transactional`
    - `influenty-transactional`
    - `scraperlabs-transactional`
+   - `agentylabs-transactional`
 2. En **AWS SNS → Topics → Create topic**:
    - Tipo: **Standard**, nombre: `scraperlabs-ses-events`.
    - Crea una suscripción **HTTPS** apuntando a:
@@ -62,9 +73,12 @@ Para que un rebote en una marca nunca dañe la reputación de tu cuenta AWS SES:
    OFERTY_EMAIL_FROM=alertas@mail.oferty.com.co
    INFLUENTY_EMAIL_FROM=hola@mail.influenty.com
    SCRAPERLABS_EMAIL_FROM=notificaciones@mail.scraperlabs.com.co
+   AGENTYLABS_EMAIL_FROM=notificaciones@mail.agentylabs.com.co
+   AGENTYLABS_EMAIL_REPLY_TO=contacto@agentylabs.com.co
    SES_CONFIG_SET_OFERTY=oferty-transactional
    SES_CONFIG_SET_INFLUENTY=influenty-transactional
    SES_CONFIG_SET_SCRAPERLABS=scraperlabs-transactional
+   SES_CONFIG_SET_AGENTYLABS=agentylabs-transactional
    ```
 
 ---

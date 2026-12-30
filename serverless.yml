@@ -99,9 +99,12 @@ provider:
     OFERTY_EMAIL_FROM: ${env:OFERTY_EMAIL_FROM, 'alertas@mail.oferty.com.co'}
     INFLUENTY_EMAIL_FROM: ${env:INFLUENTY_EMAIL_FROM, 'hola@mail.influenty.com'}
     SCRAPERLABS_EMAIL_FROM: ${env:SCRAPERLABS_EMAIL_FROM, 'notificaciones@mail.scraperlabs.com.co'}
+    AGENTYLABS_EMAIL_FROM: ${env:AGENTYLABS_EMAIL_FROM, ''}
+    AGENTYLABS_EMAIL_REPLY_TO: ${env:AGENTYLABS_EMAIL_REPLY_TO, 'contacto@agentylabs.com.co'}
     SES_CONFIG_SET_OFERTY: ${env:SES_CONFIG_SET_OFERTY, ''}
     SES_CONFIG_SET_INFLUENTY: ${env:SES_CONFIG_SET_INFLUENTY, ''}
     SES_CONFIG_SET_SCRAPERLABS: ${env:SES_CONFIG_SET_SCRAPERLABS, ''}
+    SES_CONFIG_SET_AGENTYLABS: ${env:SES_CONFIG_SET_AGENTYLABS, ''}
 
     # Módulo Agnóstico de Pagos (Planes SaaS + Multi-tenant: Manual, Wompi, Bold)
     PAYMENTS_TABLE_NAME: ${env:PAYMENTS_TABLE_NAME, 'ScraperLab-BotRecords'}
@@ -203,6 +206,7 @@ functions:
               - Content-Type
               - X-Api-Key
               - Authorization
+              - X-Site-Id
             allowCredentials: false
       - http:
           path: /
@@ -213,6 +217,7 @@ functions:
               - Content-Type
               - X-Api-Key
               - Authorization
+              - X-Site-Id
             allowCredentials: false
   
   scheduler:

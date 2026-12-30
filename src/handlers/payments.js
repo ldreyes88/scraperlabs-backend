@@ -284,8 +284,10 @@ exports.createPlanCheckout = async (req, res, next) => {
       },
       redirectUrl:
         redirectUrl ||
-        process.env.PLATFORM_PAYMENT_REDIRECT_URL ||
-        `${defaultRedirectBase}/admin/profile?payment=return&plan=${planConfig.id}`,
+        (originChannel === 'agentylabs-web'
+          ? `${defaultRedirectBase}/admin/profile?payment=return&plan=${planConfig.id}`
+          : process.env.PLATFORM_PAYMENT_REDIRECT_URL ||
+            `${defaultRedirectBase}/admin/profile?payment=return&plan=${planConfig.id}`),
       metadata: {
         userId,
         userEmail,
