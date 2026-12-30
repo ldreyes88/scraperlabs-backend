@@ -216,6 +216,7 @@ app.get('/api/emails/campaigns', verifyToken, requireRole(['admin']), emailsHand
 app.post('/api/emails/campaigns', verifyToken, requireRole(['admin']), emailsHandler.createCampaign);
 app.post('/api/emails/campaigns/preview', verifyToken, requireRole(['admin']), emailsHandler.previewCampaign);
 app.post('/api/emails/campaigns/seed-oferty-welcome', verifyToken, requireRole(['admin']), emailsHandler.seedOfertyWelcome);
+app.post('/api/emails/campaigns/seed-agentylabs-welcome', verifyToken, requireRole(['admin']), emailsHandler.seedAgentyLabsWelcome);
 app.get('/api/emails/campaigns/:brandId/:campaignId', verifyToken, requireRole(['admin']), emailsHandler.getCampaign);
 app.put('/api/emails/campaigns/:brandId/:campaignId', verifyToken, requireRole(['admin']), emailsHandler.updateCampaign);
 app.delete('/api/emails/campaigns/:brandId/:campaignId', verifyToken, requireRole(['admin']), emailsHandler.deleteCampaign);

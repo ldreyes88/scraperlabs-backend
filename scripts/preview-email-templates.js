@@ -16,6 +16,17 @@ fs.mkdirSync(outDir, { recursive: true });
 
 const samples = [
   {
+    file: 'agentylabs-welcome.html',
+    brandId: 'agentylabs',
+    template: 'agentylabs-welcome',
+    data: {
+      recipientName: 'Luis',
+      ctaUrl: 'https://agentylabs.com.co/admin/bots',
+      secondaryCtaUrl: 'https://agentylabs.com.co/agentes-ia',
+      unsubscribeUrl: 'https://agentylabs.com.co/contacto'
+    }
+  },
+  {
     file: 'oferty-welcome.html',
     brandId: 'oferty',
     template: 'oferty-welcome',

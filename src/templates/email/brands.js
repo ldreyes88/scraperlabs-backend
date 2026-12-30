@@ -66,7 +66,7 @@ const DEFAULT_BRANDS = {
     websiteUrl: process.env.AGENTYLABS_WEB_URL || 'https://agentylabs.com.co',
     logoUrl:
       process.env.AGENTYLABS_LOGO_URL ||
-      'https://agentylabs.com.co/images/logo-agentylabs-circle-1024.png',
+      'https://agentylabs.com.co/images/logo-agentylabs-squircle-1024.png',
     primaryColor: '#4f46e5',
     accentColor: '#f97316',
     configurationSet:

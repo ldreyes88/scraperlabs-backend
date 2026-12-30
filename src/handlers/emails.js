@@ -381,3 +381,15 @@ exports.seedOfertyWelcome = async (req, res, next) => {
     next(error);
   }
 };
+
+/**
+ * Crear (idempotente) la campaña oficial "Campaña de bienvenida a AgentyLabs"
+ */
+exports.seedAgentyLabsWelcome = async (req, res, next) => {
+  try {
+    const result = await EmailCampaignService.seedAgentyLabsWelcomeCampaign();
+    return res.status(result.created ? 201 : 200).json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+};

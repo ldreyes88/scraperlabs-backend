@@ -238,6 +238,44 @@ class EmailCampaignService {
   }
 
   /**
+   * Crea (idempotente) la campaña oficial "Campaña de bienvenida a AgentyLabs"
+   */
+  async seedAgentyLabsWelcomeCampaign() {
+    const brandId = 'agentylabs';
+    const campaignId = 'agentylabs-bienvenida';
+    const existing = await EmailCampaignRepository.getCampaign(brandId, campaignId);
+    if (existing) {
+      return { created: false, campaign: existing };
+    }
+
+    const campaign = await EmailCampaignRepository.saveCampaign({
+      brandId,
+      campaignId,
+      name: 'Campaña de bienvenida a AgentyLabs',
+      description:
+        'Correo oficial de bienvenida de AgentyLabs (ScraperLabs S.A.S.) para usuarios nuevos y clientes que activan su consola.',
+      subject: 'Bienvenido a AgentyLabs — activa tu primer agente IA',
+      preheader:
+        'Automatiza atención en WhatsApp y Web, agenda citas sin fricción y obtén datos estructurados en Excel, CSV o JSON.',
+      templateType: 'built_in',
+      builtInTemplate: 'agentylabs-welcome',
+      templateData: {
+        ctaUrl: 'https://agentylabs.com.co/admin/bots',
+        ctaText: 'Ir a mi Panel de Agentes →',
+        secondaryCtaUrl: 'https://agentylabs.com.co/agentes-ia',
+        secondaryCtaText: 'Ver demos interactivas'
+      },
+      audienceSource: 'client_users',
+      audienceMode: 'all_pending',
+      autoSendToNewUsers: false,
+      status: 'draft',
+      unsubscribeUrl: 'https://agentylabs.com.co/contacto'
+    });
+
+    return { created: true, campaign };
+  }
+
+  /**
    * Renderiza una campaña (borrador o guardada) para vista previa o envío real
    */
   async renderCampaign(campaign, recipient = {}) {

@@ -630,7 +630,315 @@ function renderOfertyWelcome(data = {}, brand) {
   return { subject, html, text };
 }
 
+/**
+ * Plantilla 5: AgentyLabs — Correo Oficial de Bienvenida (diseño editorial agentylabs.com.co)
+ * Paleta oficial: tinta profunda #090d16, índigo #4f46e5, señal naranja #f97316, estado en vivo #10b981.
+ * Respaldo legal: ScraperLabs S.A.S.
+ */
+function renderAgentyLabsWelcome(data = {}, brand) {
+  const rawName = String(data.recipientName || data.name || '').trim();
+  const firstName = rawName ? rawName.split(/\s+/)[0] : '';
+  const greetingName = firstName ? escapeHtml(firstName) : '';
+
+  const primary = brand.primaryColor || '#4f46e5';
+  const accent = brand.accentColor || '#f97316';
+  const liveGreen = '#10b981';
+  const darkInk = '#090d16';
+  const websiteUrl = (data.websiteUrl || brand.websiteUrl || 'https://agentylabs.com.co').replace(/\/$/, '');
+  const panelUrl = data.ctaUrl || `${websiteUrl}/admin/bots`;
+  const demosUrl = data.secondaryCtaUrl || `${websiteUrl}/agentes-ia`;
+  const whatsappUrl =
+    data.whatsappUrl ||
+    'https://wa.me/573219662703?text=Hola%20AgentyLabs%2C%20acabo%20de%20crear%20mi%20cuenta%20y%20quiero%20activar%20mi%20primer%20agente%20IA.';
+  const logoUrl =
+    brand.logoUrl || 'https://agentylabs.com.co/images/logo-agentylabs-squircle-1024.png';
+  const unsubscribeUrl = data.unsubscribeUrl || '';
+
+  const subject =
+    data.subject ||
+    (firstName
+      ? `Bienvenido a AgentyLabs, ${firstName} — activa tu primer agente IA`
+      : 'Bienvenido a AgentyLabs — agentes IA y datos estructurados 24/7');
+
+  const preheader =
+    data.preheader ||
+    'Automatiza atención en WhatsApp y Web, agenda citas sin fricción y obtén datos estructurados en Excel, CSV o JSON.';
+
+  const heroHeadline =
+    data.headline ||
+    (greetingName
+      ? `¡Hola ${greetingName}, bienvenido a AgentyLabs!`
+      : '¡Bienvenido a AgentyLabs!');
+
+  const heroSubheadline =
+    data.subheadline ||
+    'Tu consola ya está lista para desplegar agentes de IA en WhatsApp y Web 24/7, automatizar agendas/pedidos y capturar datos estructurados sin trabajo manual.';
+
+  const primaryCtaText = data.ctaText || 'Ir a mi Panel de Agentes →';
+  const secondaryCtaText = data.secondaryCtaText || 'Ver demos interactivas';
+  const year = new Date().getFullYear();
+
+  const capabilities = [
+    'WhatsApp Cloud API',
+    'Chat Web 24/7',
+    'Agenda y Citas',
+    'Catálogo y Pedidos',
+    'RAG Inteligente',
+    'Excel · CSV · JSON'
+  ];
+
+  const capabilityPillsHtml = capabilities
+    .map(
+      (cap) =>
+        `<span style="display:inline-block;background-color:#ffffff;border:1px solid #e2e8f0;color:#1e293b;font-size:12px;font-weight:700;padding:5px 11px;border-radius:999px;margin:3px;">${escapeHtml(cap)}</span>`
+    )
+    .join('');
+
+  const unsubscribeHtml = unsubscribeUrl
+    ? `<p style="margin:12px 0 0 0;font-size:11px;color:#94a3b8;">
+         <a href="${escapeHtml(unsubscribeUrl)}" style="color:#cbd5e1;text-decoration:underline;">Gestionar preferencias o cancelar suscripción</a>
+       </p>`
+    : '';
+
+  const html = `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;-webkit-font-smoothing:antialiased;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
+    ${escapeHtml(preheader)}
+  </div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f1f5f9;padding:28px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:620px;background-color:#ffffff;border-radius:18px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 12px 32px rgba(9,13,22,0.08);">
+
+          <!-- TOP BRAND BAR -->
+          <tr>
+            <td style="background-color:#ffffff;padding:16px 28px;border-bottom:1px solid #f1f5f9;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td align="left" valign="middle">
+                    <a href="${escapeHtml(websiteUrl)}" style="text-decoration:none;display:inline-block;">
+                      <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                          <td valign="middle" style="padding-right:10px;">
+                            <img src="${escapeHtml(logoUrl)}" alt="AgentyLabs" width="38" height="38" style="display:block;width:38px;height:38px;border-radius:10px;border:0;outline:none;text-decoration:none;" />
+                          </td>
+                          <td valign="middle">
+                            <span style="font-size:18px;font-weight:900;letter-spacing:0.04em;color:${primary};">AGENTY</span><span style="font-size:18px;font-weight:900;letter-spacing:0.04em;color:${accent};">LABS</span>
+                          </td>
+                        </tr>
+                      </table>
+                    </a>
+                  </td>
+                  <td align="right" valign="middle">
+                    <span style="display:inline-block;background-color:#ecfdf5;border:1px solid #a7f3d0;color:#047857;font-size:11px;font-weight:700;padding:5px 12px;border-radius:999px;">
+                      <span style="color:${liveGreen};">&#9679;</span> Consola Activa
+                    </span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- EDITORIAL DARK HERO -->
+          <tr>
+            <td style="background-color:${darkInk};background-image:linear-gradient(135deg, ${darkInk} 0%, #161b33 60%, #241f56 100%);padding:40px 32px 36px 32px;text-align:center;">
+              <div style="display:inline-block;background-color:rgba(79,70,229,0.22);border:1px solid rgba(129,140,248,0.4);color:#c7d2fe;font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;padding:6px 14px;border-radius:999px;margin-bottom:16px;">
+                ✨ Bienvenido a AgentyLabs
+              </div>
+              <h1 style="margin:0 0 12px 0;font-size:28px;line-height:1.22;font-weight:800;color:#ffffff;letter-spacing:-0.02em;">
+                ${heroHeadline}
+              </h1>
+              <p style="margin:0 auto 26px auto;max-width:490px;font-size:15px;line-height:1.62;color:#cbd5e1;">
+                ${escapeHtml(heroSubheadline)}
+              </p>
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
+                <tr>
+                  <td align="center" style="border-radius:12px;background-color:${primary};">
+                    <a href="${escapeHtml(panelUrl)}" style="display:inline-block;padding:14px 28px;font-size:15px;font-weight:800;color:#ffffff;text-decoration:none;border-radius:12px;">
+                      ${escapeHtml(primaryCtaText)}
+                    </a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:14px 0 0 0;font-size:12px;color:#94a3b8;">
+                <a href="${escapeHtml(demosUrl)}" style="color:#a5b4fc;text-decoration:underline;font-weight:600;">${escapeHtml(secondaryCtaText)}</a>
+                &nbsp;&middot;&nbsp; Respaldo legal ScraperLabs S.A.S.
+              </p>
+            </td>
+          </tr>
+
+          <!-- 2x2 CAPABILITIES GRID -->
+          <tr>
+            <td style="padding:32px 28px 14px 28px;">
+              <p style="margin:0 0 6px 0;font-size:11px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:${accent};text-align:center;">
+                ¿QUÉ PUEDES AUTOMATIZAR DESDE HOY?
+              </p>
+              <h2 style="margin:0 0 22px 0;font-size:20px;line-height:1.3;font-weight:800;color:#0f172a;text-align:center;">
+                Tu operación con IA, sin fricción ni tareas manuales
+              </h2>
+
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td width="50%" valign="top" style="padding:0 6px 12px 0;">
+                    <div style="background-color:#eef2ff;border:1px solid #e0e7ff;border-radius:14px;padding:18px 16px;">
+                      <div style="display:inline-block;background-color:#e0e7ff;color:${primary};font-size:16px;width:34px;height:34px;line-height:34px;text-align:center;border-radius:10px;margin-bottom:10px;">🤖</div>
+                      <h3 style="margin:0 0 6px 0;font-size:14px;font-weight:800;color:#0f172a;">Agentes IA 24/7</h3>
+                      <p style="margin:0;font-size:13px;line-height:1.5;color:#475569;">
+                        Atiende clientes en WhatsApp y Web con flujos híbridos deterministas (0 tokens) + IA generativa.
+                      </p>
+                    </div>
+                  </td>
+                  <td width="50%" valign="top" style="padding:0 0 12px 6px;">
+                    <div style="background-color:#fff7ed;border:1px solid #ffedd5;border-radius:14px;padding:18px 16px;">
+                      <div style="display:inline-block;background-color:#ffedd5;color:${accent};font-size:16px;width:34px;height:34px;line-height:34px;text-align:center;border-radius:10px;margin-bottom:10px;">📅</div>
+                      <h3 style="margin:0 0 6px 0;font-size:14px;font-weight:800;color:#0f172a;">Agenda y Pedidos</h3>
+                      <p style="margin:0;font-size:13px;line-height:1.5;color:#475569;">
+                        Confirma citas sin dobles reservas, toma pedidos desde tu catálogo y envía seguimiento automático.
+                      </p>
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <td width="50%" valign="top" style="padding:0 6px 0 0;">
+                    <div style="background-color:#ecfdf5;border:1px solid #d1fae5;border-radius:14px;padding:18px 16px;">
+                      <div style="display:inline-block;background-color:#d1fae5;color:#047857;font-size:16px;width:34px;height:34px;line-height:34px;text-align:center;border-radius:10px;margin-bottom:10px;">📊</div>
+                      <h3 style="margin:0 0 6px 0;font-size:14px;font-weight:800;color:#0f172a;">Datos Estructurados</h3>
+                      <p style="margin:0;font-size:13px;line-height:1.5;color:#475569;">
+                        Monitoreo competitivo y entrega limpia en Excel, CSV, JSON o Webhook listos para tu equipo.
+                      </p>
+                    </div>
+                  </td>
+                  <td width="50%" valign="top" style="padding:0 0 0 6px;">
+                    <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:18px 16px;">
+                      <div style="display:inline-block;background-color:#e2e8f0;color:#0f172a;font-size:16px;width:34px;height:34px;line-height:34px;text-align:center;border-radius:10px;margin-bottom:10px;">🛡️</div>
+                      <h3 style="margin:0 0 6px 0;font-size:14px;font-weight:800;color:#0f172a;">Control Human-in-the-Loop</h3>
+                      <p style="margin:0;font-size:13px;line-height:1.5;color:#475569;">
+                        Supervisa conversaciones en vivo e interviene cuando quieras desde computador o celular.
+                      </p>
+                    </div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- 3-STEP QUICKSTART -->
+          <tr>
+            <td style="padding:14px 28px 20px 28px;">
+              <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:20px 20px;">
+                <p style="margin:0 0 12px 0;font-size:12px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;color:${primary};">
+                  Arranca en 3 pasos
+                </p>
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="font-size:13px;line-height:1.55;color:#334155;">
+                  <tr>
+                    <td width="28" valign="top" style="font-weight:800;color:${primary};padding-bottom:8px;">01.</td>
+                    <td valign="top" style="padding-bottom:8px;"><strong>Crea tu agente:</strong> elige plantilla de servicios, citas o catálogo desde tu panel.</td>
+                  </tr>
+                  <tr>
+                    <td width="28" valign="top" style="font-weight:800;color:${primary};padding-bottom:8px;">02.</td>
+                    <td valign="top" style="padding-bottom:8px;"><strong>Entrena con tus datos:</strong> carga preguntas frecuentes, horarios, productos o tu sitio web.</td>
+                  </tr>
+                  <tr>
+                    <td width="28" valign="top" style="font-weight:800;color:${primary};">03.</td>
+                    <td valign="top"><strong>Conecta tus canales:</strong> activa el widget Web o WhatsApp Cloud API y mide cada lead.</td>
+                  </tr>
+                </table>
+              </div>
+            </td>
+          </tr>
+
+          <!-- CAPABILITIES PILLS -->
+          <tr>
+            <td style="padding:0 28px 24px 28px;text-align:center;">
+              <div style="padding:12px 14px;background-color:#f8fafc;border-radius:12px;border:1px dashed #cbd5e1;">
+                ${capabilityPillsHtml}
+              </div>
+            </td>
+          </tr>
+
+          <!-- SUPPORT CTA -->
+          <tr>
+            <td style="padding:0 28px 28px 28px;text-align:center;">
+              <p style="margin:0 0 12px 0;font-size:13px;color:#475569;">
+                ¿Quieres acompañamiento personalizado para configurar tu primer agente?
+              </p>
+              <a href="${escapeHtml(whatsappUrl)}" style="display:inline-block;background-color:${liveGreen};color:#ffffff;font-size:13px;font-weight:800;text-decoration:none;padding:11px 22px;border-radius:10px;">
+                Hablar con soporte por WhatsApp
+              </a>
+            </td>
+          </tr>
+
+          <!-- FOOTER -->
+          <tr>
+            <td style="background-color:${darkInk};padding:22px 28px;text-align:center;">
+              <p style="margin:0 0 8px 0;font-size:12px;color:#cbd5e1;">
+                <a href="${escapeHtml(websiteUrl)}" style="color:#ffffff;text-decoration:none;font-weight:700;">agentylabs.com.co</a>
+                &nbsp;&middot;&nbsp;
+                <a href="${escapeHtml(`${websiteUrl}/precios`)}" style="color:#94a3b8;text-decoration:none;">Planes</a>
+                &nbsp;&middot;&nbsp;
+                <a href="${escapeHtml(`${websiteUrl}/privacidad`)}" style="color:#94a3b8;text-decoration:none;">Privacidad</a>
+                &nbsp;&middot;&nbsp;
+                <a href="${escapeHtml(`${websiteUrl}/terminos`)}" style="color:#94a3b8;text-decoration:none;">Términos</a>
+              </p>
+              <p style="margin:0;font-size:11px;line-height:1.5;color:#94a3b8;">
+                ${escapeHtml(brand.footerText || 'Notificación automática enviada por AgentyLabs, operado legalmente por ScraperLabs S.A.S.')}
+              </p>
+              ${unsubscribeHtml}
+              <p style="margin:10px 0 0 0;font-size:11px;color:#64748b;">
+                &copy; ${year} AgentyLabs &mdash; ScraperLabs S.A.S. &middot; Colombia
+              </p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const text = [
+    firstName ? `¡Hola ${firstName}, bienvenido a AgentyLabs!` : '¡Bienvenido a AgentyLabs!',
+    '',
+    heroSubheadline,
+    '',
+    '¿Qué puedes automatizar desde hoy?',
+    '- Agentes IA 24/7 en WhatsApp y Web (flujos híbridos 0 tokens + IA).',
+    '- Agenda de citas sin dobles reservas y catálogo con pedidos.',
+    '- Datos estructurados en Excel, CSV, JSON o Webhook.',
+    '- Control Human-in-the-Loop en vivo desde web o celular.',
+    '',
+    'Arranca en 3 pasos:',
+    '01. Crea tu agente desde tu panel.',
+    '02. Entrena con tu catálogo, servicios o sitio web.',
+    '03. Conecta el widget Web o WhatsApp Cloud API.',
+    '',
+    `${primaryCtaText}: ${panelUrl}`,
+    `${secondaryCtaText}: ${demosUrl}`,
+    `Soporte WhatsApp: ${whatsappUrl}`,
+    unsubscribeUrl ? `\nGestionar preferencias: ${unsubscribeUrl}` : '',
+    `\n© ${year} AgentyLabs — Operado legalmente por ScraperLabs S.A.S.`
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return { subject, html, text };
+}
+
 const TEMPLATE_REGISTRY = {
+  'agentylabs-welcome': {
+    name: 'AgentyLabs — Correo Oficial de Bienvenida (Diseño Editorial)',
+    defaultBrand: 'agentylabs',
+    render: renderAgentyLabsWelcome
+  },
   'oferty-welcome': {
     name: 'Oferty — Campaña de Bienvenida (Diseño Oficial)',
     defaultBrand: 'oferty',
