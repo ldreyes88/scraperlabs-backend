@@ -62,7 +62,7 @@ const DEFAULT_BRANDS = {
       process.env.AGENTYLABS_EMAIL_FROM ||
       process.env.SCRAPERLABS_EMAIL_FROM ||
       'notificaciones@mail.scraperlabs.com.co',
-    replyTo: process.env.AGENTYLABS_EMAIL_REPLY_TO || 'contacto@scraperlabs.com.co',
+    replyTo: process.env.AGENTYLABS_EMAIL_REPLY_TO || 'contacto@agentylabs.com.co',
     websiteUrl: process.env.AGENTYLABS_WEB_URL || 'https://agentylabs.com.co',
     logoUrl:
       process.env.AGENTYLABS_LOGO_URL ||
