@@ -175,11 +175,44 @@ function extractAttributes(text = '') {
   return attributes;
 }
 
+// Tokens genéricos de contenedor o calificativos subjetivos que por sí solos NO identifican el producto
+// (evita que "juego de sala pequeño" haga match con "Set de Juego Cocina", o "celulares mejor gama" con "Combo GAMA Recortadora")
+const GENERIC_MODIFIER_TOKENS = new Set([
+  'juego', 'juegos', 'set', 'sets', 'kit', 'kits', 'combo', 'combos', 'pack', 'paquete', 'paquetes',
+  'gama', 'alta', 'media', 'baja', 'mejor', 'mejores', 'bueno', 'buena', 'buenos', 'buenas',
+  'pequeno', 'pequena', 'pequenos', 'pequenas', 'chico', 'chica', 'grande', 'grandes', 'mediano', 'mediana',
+  'economico', 'economica', 'barato', 'barata', 'baratos', 'baratas',
+  'nuevo', 'nueva', 'nuevos', 'nuevas', 'otro', 'otra', 'otros', 'otras',
+  'regalo', 'regalos', 'detalle', 'detalles', 'ideal', 'oferta', 'ofertas', 'promocion', 'descuento',
+  'estilo', 'tipo', 'calidad', 'premium', 'original', 'super', 'basico', 'basica'
+]);
+
+// Grupos de sinónimos directos de categoría/producto para equivalencia léxica
+const CATEGORY_SYNONYM_GROUPS = [
+  ['celular', 'celulares', 'smartphone', 'smartphones', 'telefono', 'telefonos'],
+  ['portatil', 'portatiles', 'laptop', 'laptops', 'notebook', 'notebooks'],
+  ['nevera', 'neveras', 'refrigerador', 'refrigeradores', 'nevecon', 'nevecones'],
+  ['audifono', 'audifonos', 'auricular', 'auriculares'],
+  ['sofa', 'sofas', 'sala', 'salas']
+];
+
+const TOKEN_SYNONYM_MAP = new Map();
+for (const group of CATEGORY_SYNONYM_GROUPS) {
+  const groupSet = new Set(group);
+  for (const term of group) {
+    TOKEN_SYNONYM_MAP.set(term, groupSet);
+  }
+}
+
 /**
- * Compara si dos tokens son equivalentes considerando plurales y singulares comunes en español (-s, -es).
+ * Compara si dos tokens son equivalentes considerando plurales/singulares en español y sinónimos directos de producto.
  */
 function areTokensEquivalent(t1 = '', t2 = '') {
   if (t1 === t2) return true;
+
+  const synGroup = TOKEN_SYNONYM_MAP.get(t1);
+  if (synGroup && synGroup.has(t2)) return true;
+
   if (Math.abs(t1.length - t2.length) > 2) return false;
 
   const s1 = t1.endsWith('s') ? t1.slice(0, -1) : t1;
@@ -488,7 +521,10 @@ function calculateHomologyScore(base = {}, candidate = {}, options = {}) {
     { family: 'perifericos', types: ['mouse', 'raton', 'teclado', 'keyboard', 'webcam', 'mousepad', 'apple pencil', 'stylus'] },
     { family: 'televisores', types: ['televisor', 'televisores', 'smart tv'] },
     { family: 'consolas', types: ['consola', 'playstation', 'ps5', 'ps4', 'xbox', 'nintendo switch'] },
-    { family: 'linea_blanca', types: ['nevera', 'neveras', 'refrigerador', 'refrigeradores', 'lavadora', 'lavadoras', 'secadora', 'secadoras'] }
+    { family: 'linea_blanca', types: ['nevera', 'neveras', 'refrigerador', 'refrigeradores', 'lavadora', 'lavadoras', 'secadora', 'secadoras'] },
+    { family: 'cuidado_personal', types: ['recortadora', 'trimmer', 'afeitadora', 'depiladora', 'secador', 'plancha de cabello', 'cortadora de cabello', 'patillera', 'barbera'] },
+    { family: 'muebles_hogar', types: ['sala', 'salas', 'sofa', 'sofas', 'comedor', 'colchon', 'colchones', 'poltrona', 'armario', 'closet', 'escritorio'] },
+    { family: 'juguetes', types: ['juguete', 'juguetes', 'muneca', 'muneco', 'peluche', 'mini world', 'rompecabezas', 'playmobil', 'hot wheels', 'barbie', 'lego'] }
   ];
 
   const baseCatClean = cleanString(base.category || '');
@@ -705,9 +741,10 @@ function calculateHomologyScore(base = {}, candidate = {}, options = {}) {
     }
   }
 
+  let modelMatchFound = false;
   if (baseModels.length > 0) {
     const candModels = [...(candAttrs.models || [])];
-    const matchFound = baseModels.some(m => {
+    modelMatchFound = baseModels.some(m => {
       // 1. Está presente literalmente en el título del candidato
       if (candNorm.includes(m)) return true;
       // 2. Coincide con algún token de modelo del candidato
@@ -719,17 +756,19 @@ function calculateHomologyScore(base = {}, candidate = {}, options = {}) {
       });
     });
 
-    if (matchFound) {
+    if (modelMatchFound) {
       score += 35;
       reasons.push(`Modelo o serie coincidente: ${baseModels.join(', ')}`);
     }
   }
 
   // 4. MARCA
+  let brandMatchFound = false;
   const candBrand = cleanString(candidate.brand || candidate.brandName || '');
   if (base.brand) {
     const brandClean = cleanString(base.brand);
     if (brandClean && (candNorm.includes(brandClean) || candBrand.includes(brandClean))) {
+      brandMatchFound = true;
       score += 20;
       reasons.push(`Marca coincidente: ${base.brand}`);
     }
@@ -744,35 +783,56 @@ function calculateHomologyScore(base = {}, candidate = {}, options = {}) {
     }
   }
 
-  // 5. SIMILITUD DE TOKENS (Jaccard / Coincidencia de Palabras)
+  // 5. SIMILITUD DE TOKENS (Jaccard / Coincidencia de Palabras + Validación de Términos Principales)
   const stopWords = new Set(['de', 'la', 'el', 'en', 'para', 'con', 'y', 'los', 'las', 'un', 'una', 'frost', 'no', 'inferior', 'superior']);
   const baseTokens = baseNorm.split(' ').filter(t => t.length > 2 && !stopWords.has(t));
   const candTokens = new Set(candNorm.split(' ').filter(t => t.length > 2 && !stopWords.has(t)));
+  const coreTokens = baseTokens.filter(t => !GENERIC_MODIFIER_TOKENS.has(t));
 
   let tokenMatchRatio = 0;
+  let coreTokenMatchRatio = 0;
   if (baseTokens.length > 0) {
     let matchedTokens = 0;
+    let matchedCoreTokens = 0;
     const candTokensArray = Array.from(candTokens);
+
     for (const token of baseTokens) {
       const found = candTokens.has(token) || candTokensArray.some(ct => areTokensEquivalent(token, ct));
       if (found) {
         matchedTokens++;
+        if (!GENERIC_MODIFIER_TOKENS.has(token)) {
+          matchedCoreTokens++;
+        }
       }
     }
+
+    // Si hay términos principales (no genéricos) y NINGUNO coincide (ni marca ni modelo),
+    // descartamos para evitar falsos positivos por palabras genéricas ("juego", "gama", "combo", "set").
+    if (coreTokens.length > 0 && matchedCoreTokens === 0 && !modelMatchFound && !brandMatchFound) {
+      return {
+        score: 0,
+        isMatch: false,
+        reasons: [`Descartado: no coincide ningún término principal del producto buscado (${coreTokens.join(', ')})`]
+      };
+    }
+
     tokenMatchRatio = matchedTokens / baseTokens.length;
-    const tokenPoints = Math.round(tokenMatchRatio * 35);
+    coreTokenMatchRatio = coreTokens.length > 0 ? matchedCoreTokens / coreTokens.length : tokenMatchRatio;
+    const effectiveTokenRatio = coreTokens.length > 0 ? Math.max(tokenMatchRatio, coreTokenMatchRatio) : tokenMatchRatio;
+    const tokenPoints = Math.round(effectiveTokenRatio * 35);
     score += tokenPoints;
-    reasons.push(`Coincidencia léxica: ${Math.round(tokenMatchRatio * 100)}% (+${tokenPoints} pts)`);
+    reasons.push(`Coincidencia léxica: ${Math.round(effectiveTokenRatio * 100)}% (+${tokenPoints} pts)`);
   }
 
   // 6. DETECCIÓN EN BÚSQUEDA ABIERTA (Live Search sin producto base en catálogo)
   // Cuando es una búsqueda directa del usuario (basePrice === 0 o sin marca base),
   // y todos los términos principales buscados están presentes en el título del candidato
   const isOpenSearch = (!basePrice || basePrice <= 0) && (!base.brand || base.brand.trim() === '');
-  if (isOpenSearch && tokenMatchRatio >= 0.95 && baseTokens.length > 0) {
-    // Si contiene el 100% de las palabras clave buscadas, se considera coincidencia directa
+  const openSearchTokenRatio = coreTokens.length > 0 ? coreTokenMatchRatio : tokenMatchRatio;
+  if (isOpenSearch && openSearchTokenRatio >= 0.95 && baseTokens.length > 0) {
+    // Si contiene el 100% de las palabras clave principales buscadas, se considera coincidencia directa
     score += 35;
-    reasons.push('Búsqueda abierta: coincidencia total de términos de búsqueda (+35 pts)');
+    reasons.push('Búsqueda abierta: coincidencia total de términos principales (+35 pts)');
   }
 
   // Normalizar score entre 0 y 100
@@ -783,7 +843,7 @@ function calculateHomologyScore(base = {}, candidate = {}, options = {}) {
   const openThreshold = Number.isFinite(Number(options.openSearchThreshold)) && Number(options.openSearchThreshold) > 0
     ? Number(options.openSearchThreshold)
     : 50;
-  const threshold = (isOpenSearch && tokenMatchRatio >= 0.95) ? openThreshold : baseThreshold;
+  const threshold = (isOpenSearch && openSearchTokenRatio >= 0.95) ? openThreshold : baseThreshold;
   const isMatch = finalScore >= threshold; // Umbral de aceptación homóloga
 
   return {

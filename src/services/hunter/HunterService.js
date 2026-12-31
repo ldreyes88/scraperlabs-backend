@@ -451,20 +451,37 @@ class HunterService {
         }
 
         if (isDiscoveryMode) {
-          // En modo discovery (hunter_first), aplicamos el filtro central de HomologyMatcher
-          // para descartar accesorios, "para <producto>", reacondicionados y dispositivos cruzados
-          // antes de enviar discoverySummary a Gemini.
+          // En modo discovery (hunter_first / live commerce), aplicamos el filtro central de HomologyMatcher
+          // con un umbral mínimo real para descartar accesorios, dispositivos cruzados y falsos positivos
+          // por palabras genéricas ("juego", "gama", "combo"), ordenando por mayor relevancia.
+          const discoveryThreshold = Number(node.config?.homology?.discoveryThreshold) > 0
+            ? Number(node.config.homology.discoveryThreshold)
+            : 25;
           const validItems = candidates
-            .filter(c => {
-              if (Number(c.currentPrice) <= 0) return false;
-              const check = calculateHomologyScore(baseProductInfo, c, { threshold: 1, openSearchThreshold: 1 });
-              if (!check.isMatch && check.score === 0) {
-                console.log(`[Hunter/Discovery] 🚫 Descartado en ${key}: "${c.name}" (${check.reasons[0]})`);
-                return false;
+            .map(c => {
+              if (Number(c.currentPrice) <= 0) return null;
+              const check = calculateHomologyScore(baseProductInfo, c, {
+                threshold: discoveryThreshold,
+                openSearchThreshold: discoveryThreshold
+              });
+              if (!check.isMatch) {
+                console.log(`[Hunter/Discovery] 🚫 Descartado en ${key}: "${c.name}" (score=${check.score}, ${check.reasons[0]})`);
+                return null;
               }
-              return true;
+              return {
+                ...c,
+                success: true,
+                storeKey: key,
+                scrapedTitle: c.name,
+                homologyScore: check.score,
+                homologyReasons: check.reasons
+              };
             })
-            .map(c => ({ ...c, success: true, storeKey: key, scrapedTitle: c.name }));
+            .filter(Boolean)
+            .sort((a, b) => {
+              const diff = (b.homologyScore || 0) - (a.homologyScore || 0);
+              return diff !== 0 ? diff : (a.position || 999) - (b.position || 999);
+            });
           recordStoreDetail(validItems);
           return validItems.length > 0 ? validItems : null;
         }

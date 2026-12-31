@@ -7,6 +7,7 @@
 const AgentAIClient = require('../AgentAIClient');
 const BotTrainingService = require('../../BotTrainingService');
 const HunterService = require('../../hunter/HunterService');
+const { filterPriceOutliers } = require('../../../utils/PriceOutlierFilter');
 const { generateKnowledgeResponse } = require('./knowledgeHandler');
 
 const DEFAULT_BUDGET_PRESETS = [
@@ -77,10 +78,13 @@ async function searchLiveProducts({
   maxBudget = null,
   marketplaces = ['exito', 'alkosto'],
   limitPerMarket = 2,
-  budgetTolerance = 1.35
+  budgetTolerance = 1.35,
+  discoveryThreshold = 30
 }) {
   if (!query || !String(query).trim()) return [];
   try {
+    // Pedimos al menos 5 candidatos por tienda para tener margen tras descartar falsos positivos
+    const fetchLimit = Math.max(Number(limitPerMarket) || 2, 5);
     const hunterRes = await HunterService.runHunterSearch(
       {
         id: 'live_commerce_search',
@@ -88,7 +92,8 @@ async function searchLiveProducts({
         config: {
           mode: 'discovery',
           marketplaces,
-          limitPerMarket
+          limitPerMarket: fetchLimit,
+          homology: { discoveryThreshold }
         }
       },
       {
@@ -98,10 +103,17 @@ async function searchLiveProducts({
     );
 
     const found = Array.isArray(hunterRes?.marketplacesFound) ? hunterRes.marketplacesFound : [];
-    const seenMarkets = new Set();
-    const results = [];
+    // Priorizar siempre los candidatos con mayor homologyScore antes de elegir 1 por tienda
+    const ranked = [...found].sort((a, b) => {
+      const scoreDiff = (b.homologyScore || 0) - (a.homologyScore || 0);
+      if (scoreDiff !== 0) return scoreDiff;
+      return (a.position || 999) - (b.position || 999);
+    });
 
-    for (const item of found) {
+    const seenMarkets = new Set();
+    const candidatesByMarket = [];
+
+    for (const item of ranked) {
       const price = Number(item.currentPrice || item.price || 0);
       if (!Number.isFinite(price) || price <= 0) continue;
       if (maxBudget && price > maxBudget * budgetTolerance) continue;
@@ -110,18 +122,28 @@ async function searchLiveProducts({
       if (seenMarkets.has(marketKey)) continue;
       seenMarkets.add(marketKey);
 
+      candidatesByMarket.push(item);
+    }
+
+    // Protección adicional contra outliers extremos de precio entre tiendas para la misma búsqueda
+    const { valid: cleanItems } = filterPriceOutliers(candidatesByMarket, {
+      pairMinRatio: 0.30,
+      minRatio: 0.35
+    });
+
+    return cleanItems.map((item) => {
+      const price = Number(item.currentPrice || item.price || 0);
       const origPrice = Number(item.originalPrice || price);
-      results.push({
+      return {
         name: item.name || item.title || query,
         price,
         originalPrice: origPrice > price ? origPrice : null,
         marketplace: item.marketplace || item.store || 'Tienda',
         url: item.url || '',
-        image: item.image || null
-      });
-    }
-
-    return results;
+        image: item.image || null,
+        homologyScore: item.homologyScore || null
+      };
+    });
   } catch (err) {
     console.warn('[LiveCommerceHandler] Error consultando HunterService:', err.message);
     return [];
@@ -209,7 +231,7 @@ Instrucciones:
 2. Si el usuario aún no da suficiente información o solo saludó, responde amablemente y pregúntale: ¿Para quién es el regalo, sus gustos y qué presupuesto máximo tienes?
 3. Si el usuario ya dio detalles o un presupuesto:
    - Recomienda 2 o 3 ideas de regalo muy concretas y creativas que se ajusten a ese presupuesto.
-   - En "searchQueries", incluye entre 2 y 3 términos de búsqueda específicos de productos reales para consultar en las tiendas configuradas.
+   - En "searchQueries", incluye entre 2 y 3 términos de búsqueda concretos de productos reales (categoría + marca/modelo, ej. "celular samsung galaxy a55", "audifonos sony wh-ch520"). Evita adjetivos ambiguos como "mejor gama", "gama alta" o "regalo ideal" que confunden los buscadores de tiendas.
    - Explica brevemente por qué son las mejores opciones para esa persona.
 
 Responde ÚNICAMENTE en JSON con este formato:
@@ -251,7 +273,17 @@ Responde ÚNICAMENTE en JSON con este formato:
           })
         )
       );
-      giftProducts = settled.flat().filter(Boolean).slice(0, liveCfg.maxResults);
+      const seenUrls = new Set();
+      giftProducts = settled
+        .flat()
+        .filter((item) => {
+          if (!item) return false;
+          const dedupKey = item.url || `${item.marketplace}:${item.name}`.toLowerCase();
+          if (seenUrls.has(dedupKey)) return false;
+          seenUrls.add(dedupKey);
+          return true;
+        })
+        .slice(0, liveCfg.maxResults);
     }
 
     let replyText =
