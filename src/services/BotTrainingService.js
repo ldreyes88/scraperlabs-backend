@@ -291,8 +291,8 @@ ${cleanedPageText}
    * Crea el System Prompt por defecto
    */
   static buildSystemPrompt(bot, knowledgeContext, customInstructions = '') {
-    const isScraperLabsBot = bot?.botId === 'scrapy';
-    const brandName = bot?.name || (isScraperLabsBot ? 'ScraperLabs' : 'la empresa');
+    const isOfficialAgentyBot = bot?.botId === 'agenty';
+    const brandName = bot?.name || (isOfficialAgentyBot ? 'AgentyLabs' : 'la empresa');
     return `Eres el agente oficial y asistente virtual de atención al cliente de "${brandName}".
 
 Rol y Personalidad:

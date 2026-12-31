@@ -21,22 +21,24 @@ class BotConfigResolver {
   /**
    * Obtiene y normaliza un bot por `botId`, devolviendo `botConfig` listo para los handlers.
    */
-  static async resolve(botId = 'scrapy') {
+  static async resolve(botId = 'agenty') {
+    // Alias temporal de compatibilidad: clientes antiguos que envíen 'scrapy' resuelven a 'agenty'
+    const normalizedBotId = botId === 'scrapy' ? 'agenty' : (botId || 'agenty');
     let bot = null;
     try {
-      bot = await BotRepository.getById(botId);
+      bot = await BotRepository.getById(normalizedBotId);
     } catch (err) {
-      console.warn(`[BotConfigResolver] No se pudo leer bot ${botId} de DynamoDB (${err.message}), aplicando fallback.`);
+      console.warn(`[BotConfigResolver] No se pudo leer bot ${normalizedBotId} de DynamoDB (${err.message}), aplicando fallback.`);
     }
 
-    const legacyProfile = LEGACY_BOT_PROFILES[botId] || null;
+    const legacyProfile = LEGACY_BOT_PROFILES[normalizedBotId] || null;
     if (!bot) {
       bot = legacyProfile?.fallbackBot
         ? JSON.parse(JSON.stringify(legacyProfile.fallbackBot))
         : {
-            botId,
-            name: botId,
-            clientId: 'scraperlabs',
+            botId: normalizedBotId,
+            name: normalizedBotId,
+            clientId: 'agentylabs',
             template: 'lead_sales',
             capabilities: ['lead_capture'],
             hideArchitecture: true,
@@ -111,7 +113,7 @@ class BotConfigResolver {
 
     return {
       bot: normalizedBot,
-      botId: normalizedBot.botId || botId,
+      botId: normalizedBot.botId || normalizedBotId,
       capabilities,
       template,
       aiConfig,

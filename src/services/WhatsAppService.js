@@ -969,11 +969,11 @@ class WhatsAppService {
       targetBot = allBots.find(b =>
         b.enabled !== false &&
         b.channels?.whatsapp?.enabled !== false &&
-        (b.botId === 'caribe-partes' || b.botId === 'lubricantes-caribe' || b.botId === 'llantas' || b.botId === 'oferty' || b.botId === 'scrapy')
+        (b.botId === 'caribe-partes' || b.botId === 'lubricantes-caribe' || b.botId === 'llantas' || b.botId === 'oferty' || b.botId === 'agenty')
       ) || allBots[0];
     }
 
-    const botId = targetBot?.botId || 'scrapy';
+    const botId = targetBot?.botId || 'agenty';
     const sessionId = `wa_${botId}_${fromNumber}`;
 
     // 1.5 Acción directa desde comanda de cocina/despacho (botones: Preparando / En camino / Entregado)

@@ -237,18 +237,18 @@ const LEGACY_BOT_PROFILES = {
       }
     }
   },
-  scrapy: {
+  agenty: {
     template: 'lead_sales',
     defaultCapabilities: ['lead_capture'],
     whatsappFirstGreeting: {
       textTemplate:
-        '¡Hola{{firstName}}! Soy *{{botName}}*, el asistente oficial de *ScraperLabs* 🤖\n\nPuedo contarte sobre nuestra infraestructura de web scraping, monitoreo de precios en marketplaces, extracción de SECOP II, agentes de IA o ayudarte a cotizar un proyecto a medida.\n\n¿En qué te puedo colaborar hoy?',
+        '¡Hola{{firstName}}! Soy *{{botName}}*, el asistente oficial de *AgentyLabs* 🤖\n\nPuedo ayudarte a activar agentes de IA en WhatsApp Cloud API y Web (citas, catálogo con stock o soporte), monitoreo de precios y entrega de datos estructurados en Excel, CSV o JSON.\n\n¿En qué te puedo colaborar hoy?',
       interactiveOptions: {
         type: 'buttons',
         buttonLabel: 'Opciones',
         items: [
-          { id: 'scrapy_services', title: 'Ver servicios', value: '¿Qué servicios ofrecen?' },
-          { id: 'scrapy_quote', title: 'Cotizar proyecto', value: 'Quiero cotizar un proyecto' }
+          { id: 'agenty_services', title: 'Ver soluciones', value: '¿Qué soluciones ofrece AgentyLabs?' },
+          { id: 'agenty_quote', title: 'Cotizar proyecto', value: 'Quiero cotizar un proyecto' }
         ]
       }
     },
@@ -298,19 +298,19 @@ const LEGACY_BOT_PROFILES = {
               value: 'Tengo una tienda y quiero un Agente IA con catálogo y stock'
             },
             {
-              id: 'biz_scraping',
-              title: 'Web Scraping / Otro',
-              description: 'Monitoreo de precios, SECOP II o a medida',
-              value: 'Quiero cotizar un proyecto de web scraping o automatización'
+              id: 'biz_datos',
+              title: 'Datos / Monitoreo',
+              description: 'Monitoreo de precios, SECOP II o extracción a medida',
+              value: 'Quiero cotizar un proyecto de datos estructurados o monitoreo de precios'
             }
           ]
         }
       }
     ],
     fallbackBot: {
-      botId: 'scrapy',
-      name: 'Scrapy',
-      clientId: 'scraperlabs',
+      botId: 'agenty',
+      name: 'Agenty',
+      clientId: 'agentylabs',
       template: 'lead_sales',
       capabilities: ['lead_capture'],
       hideArchitecture: true,

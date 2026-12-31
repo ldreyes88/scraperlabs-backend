@@ -22,7 +22,7 @@ class AgentOrchestratorService {
    * Procesa un mensaje de usuario a través del orquestador multi-agente.
    */
   static async processMessage({
-    botId = 'scrapy',
+    botId = 'agenty',
     sessionId = null,
     message,
     history = [],

@@ -268,7 +268,7 @@ class AnalyticsService {
     const isServ = eventType === 'services_view' || safePage === '/servicios' || safePage === '/productos';
     const isBlog = eventType === 'blog_view' || safePage.startsWith('/blog');
     const isFaq = eventType === 'faq_click';
-    const isChat = eventType === 'scrapy_chat_open';
+    const isChat = eventType === 'scrapy_chat_open' || eventType === 'agenty_chat_open';
     const isVerMas = eventType === 'click_ver_mas';
 
     const safeLatency = isLiveComplete && Number(latencyMs) > 0 ? Math.round(Number(latencyMs)) : 0;

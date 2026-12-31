@@ -8,7 +8,7 @@ const BotRepository = require('../repositories/BotRepository');
  */
 exports.sendMessage = async (req, res, next) => {
   try {
-    const { botId = 'scrapy', sessionId, message, history = [], channel = 'web', mode, userContact = null } = req.body;
+    const { botId = 'agenty', sessionId, message, history = [], channel = 'web', mode, userContact = null } = req.body;
 
     if (!message || message.trim() === '') {
       return res.status(400).json({
@@ -44,7 +44,7 @@ exports.saveLead = async (req, res, next) => {
     const {
       sessionId,
       leadData,
-      botId = 'scrapy',
+      botId = 'agenty',
       channel = 'web',
       clientId = null,
       source = null
@@ -64,7 +64,7 @@ exports.saveLead = async (req, res, next) => {
       await ChatSessionRepository.create({
         sessionId,
         botId,
-        clientId: clientId || bot?.clientId || 'scraperlabs',
+        clientId: clientId || bot?.clientId || 'agentylabs',
         channel,
         messages: summary
           ? [{ role: 'user', content: summary, timestamp: new Date().toISOString() }]
