@@ -38,6 +38,7 @@ function resolveBookingProfile(bot = {}) {
   return {
     enabled: flowCfg.enabled !== false,
     forceInFullAI: Boolean(flowCfg.forceInFullAI),
+    prioritizeFeatured: flowCfg.prioritizeFeatured !== false,
     dateOptionsCount: Math.min(7, Math.max(2, Number(flowCfg.dateOptionsCount) || 3)),
     maxSlotsShown: Math.min(10, Math.max(3, Number(flowCfg.maxSlotsShown) || 10)),
     locale: cfg.locale || flowCfg.locale || 'es-CO',
@@ -59,6 +60,22 @@ function formatPrice(value = 0, profile) {
 class BookingFlowService {
   static resolveProfile(bot = {}) {
     return resolveBookingProfile(bot);
+  }
+
+  static selectChatServices(allServices = [], profile = {}) {
+    const active = (allServices || []).filter((s) => s && s.active !== false);
+    const featured =
+      profile.prioritizeFeatured !== false ? active.filter((s) => Boolean(s.featured)) : [];
+    const list = (featured.length > 0 ? featured : active).sort(
+      (a, b) =>
+        (Number(b.priority) || 0) - (Number(a.priority) || 0) ||
+        String(a.name || '').localeCompare(String(b.name || ''))
+    );
+    return {
+      list,
+      allActive: active,
+      isFilteredByFeatured: featured.length > 0 && featured.length < active.length
+    };
   }
 
   static async saveDraft(sessionId, draft) {
@@ -131,19 +148,28 @@ class BookingFlowService {
         draft.serviceId = config.services[0].id;
         draft.serviceName = config.services[0].name;
       } else {
+        const { list: displayServices, isFilteredByFeatured } = this.selectChatServices(
+          config.services,
+          profile
+        );
+        const extraHint = isFilteredByFeatured
+          ? `\n\n_Solo los marcados con ⭐ salen en esta lista directa; si buscas otro ${profile.serviceLabel}, escríbeme su nombre._`
+          : '';
         draft.step = 'PICK_SERVICE';
         await this.saveDraft(sessionId, draft);
         return {
-          reply: `${prefixText ? `${prefixText}\n\n` : ''}Elige el *${profile.serviceLabel}* que deseas agendar en *${bot.name}*:`,
+          reply: `${prefixText ? `${prefixText}\n\n` : ''}Elige el *${profile.serviceLabel}* que deseas agendar en *${bot.name}*:${extraHint}`,
           action: 'BOOKING_FLOW_PICK_SERVICE',
-          actionData: { step: 'PICK_SERVICE' },
+          actionData: { step: 'PICK_SERVICE', isFilteredByFeatured },
           interactiveOptions: {
-            type: config.services.length <= 3 ? 'buttons' : 'list',
+            type: displayServices.length <= 3 ? 'buttons' : 'list',
             buttonLabel: `Elegir ${profile.serviceLabel}`.slice(0, 20),
-            sectionTitle: profile.servicePlural.slice(0, 24),
-            items: config.services.slice(0, 10).map((s) => ({
+            sectionTitle: isFilteredByFeatured
+              ? `⭐ ${profile.servicePlural}`.slice(0, 24)
+              : profile.servicePlural.slice(0, 24),
+            items: displayServices.slice(0, 10).map((s) => ({
               id: `bk:srv:${s.id}`,
-              title: String(s.name).slice(0, config.services.length <= 3 ? 20 : 24),
+              title: String(s.name).slice(0, displayServices.length <= 3 ? 20 : 24),
               description: `${formatPrice(s.price, profile)} · ${s.durationMin || 30} min`,
               value: `Quiero ${s.name}`
             }))
@@ -344,13 +370,20 @@ class BookingFlowService {
           actionData: { count: 0 }
         };
       }
-      const listText = config.services
+      const { list: displayServices, isFilteredByFeatured } = this.selectChatServices(
+        config.services,
+        profile
+      );
+      const listText = displayServices
         .map((s) => `• *${s.name}* — ${formatPrice(s.price, profile)} _(${s.durationMin || 30} min)_`)
         .join('\n');
+      const featuredNote = isFilteredByFeatured
+        ? `\n\n_Solo los marcados con ⭐ salen en esta lista directa; el resto sigue disponible si preguntas por su nombre._`
+        : '';
       return {
-        reply: `Estos son nuestros ${profile.servicePlural} en *${bot.name}*:\n\n${listText}\n\n¿Deseas agendar una ${profile.appointmentLabel}?`,
+        reply: `Estos son nuestros ${isFilteredByFeatured ? `${profile.servicePlural} destacados ⭐` : profile.servicePlural} en *${bot.name}*:\n\n${listText}${featuredNote}\n\n¿Deseas agendar una ${profile.appointmentLabel}?`,
         action: 'BOOKING_FLOW_SERVICES',
-        actionData: { count: config.services.length },
+        actionData: { count: displayServices.length, total: config.services.length, isFilteredByFeatured },
         interactiveOptions: {
           type: 'buttons',
           buttonLabel: 'Opciones',

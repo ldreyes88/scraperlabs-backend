@@ -1,7 +1,15 @@
 // src/handlers/bots.js
 const BotRepository = require('../repositories/BotRepository');
 const BotKnowledgeRepository = require('../repositories/BotKnowledgeRepository');
+const BotRecordRepository = require('../repositories/BotRecordRepository');
+const PipelineRepository = require('../repositories/PipelineRepository');
 const BotTrainingService = require('../services/BotTrainingService');
+const BotConfigResolver = require('../services/orchestrator/BotConfigResolver');
+const {
+  NODE_CATALOG,
+  buildDefaultFlowFromBot,
+  validateFlowDefinition
+} = require('../services/orchestrator/flow/BotFlowCompiler');
 const S3MediaService = require('../services/S3MediaService');
 const WhatsAppService = require('../services/WhatsAppService');
 const { hasCapability } = require('../config/plans');
@@ -237,7 +245,8 @@ exports.createBot = async (req, res, next) => {
       liveCommerceConfig: requestedLiveCommerceConfig,
       followUpConfig: requestedFollowUpConfig,
       paymentConfig: requestedPaymentConfig,
-      interactiveTriggers: requestedInteractiveTriggers
+      interactiveTriggers: requestedInteractiveTriggers,
+      flow: requestedFlow
     } = req.body;
     const tenant = req.tenant;
 
@@ -350,6 +359,7 @@ exports.createBot = async (req, res, next) => {
       ...(requestedFollowUpConfig ? { followUpConfig: requestedFollowUpConfig } : {}),
       ...(requestedPaymentConfig ? { paymentConfig: requestedPaymentConfig } : {}),
       ...(Array.isArray(requestedInteractiveTriggers) ? { interactiveTriggers: requestedInteractiveTriggers } : {}),
+      ...(requestedFlow ? { flow: requestedFlow } : {}),
       systemPrompt: resolvedAiEnabled ? (systemPrompt || '') : '',
       avatarUrl: avatarUrl || '/images/scrapy.png',
       targetUrls: resolvedTargetUrls,
@@ -498,7 +508,8 @@ exports.updateBot = async (req, res, next) => {
       'leadConfig',
       'liveCommerceConfig',
       'paymentConfig',
-      'interactiveTriggers'
+      'interactiveTriggers',
+      'flow'
     ];
     for (const field of preservedFields) {
       if (payload[field] === undefined && existing?.[field] !== undefined) {
@@ -737,6 +748,164 @@ exports.getPublicBotConfig = async (req, res, next) => {
           : null,
         status: bot.status
       }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/bots/:botId/flow
+ * Devuelve el flujo conversacional efectivo del bot (personalizado o compilado desde su template),
+ * el catálogo de nodos, pipelines disponibles y estadísticas de destacados ⭐ (productos y servicios).
+ */
+exports.getBotFlow = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    const bot = await BotRepository.getById(botId);
+
+    if (!bot) {
+      return res.status(404).json({ success: false, message: `Bot ${botId} no encontrado` });
+    }
+    if (!canAccessBot(req.tenant, bot)) {
+      return res.status(403).json({ success: false, message: 'No tienes permisos para acceder a este bot' });
+    }
+
+    const botConfig = await BotConfigResolver.resolve(botId);
+    const templateDefaultFlow = buildDefaultFlowFromBot(botConfig);
+    const hasCustomFlow = Boolean(bot.flow && Array.isArray(bot.flow.nodes) && bot.flow.nodes.length > 0);
+    const effectiveFlow = hasCustomFlow ? bot.flow : templateDefaultFlow;
+
+    // Estadísticas de destacados ⭐ en productos y servicios
+    const [products, allPipelines] = await Promise.all([
+      BotRecordRepository.listProducts(botId, { onlyActive: true }).catch(() => []),
+      PipelineRepository.getAll().catch(() => [])
+    ]);
+
+    const services = Array.isArray(bot.bookingConfig?.services)
+      ? bot.bookingConfig.services.filter((s) => s && s.active !== false)
+      : [];
+
+    const allowedClientIds = Array.isArray(req.tenant?.clientIds) ? req.tenant.clientIds : [];
+    const availablePipelines = (allPipelines || [])
+      .filter((p) => {
+        if (!p || p.enabled === false) return false;
+        if (!req.tenant || req.tenant.isAdmin) return true;
+        return p.clientId === bot.clientId || allowedClientIds.includes(p.clientId);
+      })
+      .map((p) => ({
+        pipelineId: p.pipelineId,
+        name: p.name || p.pipelineId,
+        description: p.description || '',
+        clientId: p.clientId || ''
+      }));
+
+    return res.json({
+      success: true,
+      data: {
+        botId: bot.botId,
+        flow: effectiveFlow,
+        isCustom: hasCustomFlow,
+        templateDefaultFlow,
+        nodeCatalog: NODE_CATALOG,
+        availablePipelines,
+        featuredStats: {
+          productsFeatured: products.filter((p) => Boolean(p.featured)).length,
+          productsTotal: products.length,
+          servicesFeatured: services.filter((s) => Boolean(s.featured)).length,
+          servicesTotal: services.length
+        }
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * PUT /api/bots/:botId/flow
+ * Valida el grafo del flujo conversacional y lo guarda en `bot.flow`.
+ */
+exports.updateBotFlow = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    const existing = await BotRepository.getById(botId);
+
+    if (!existing) {
+      return res.status(404).json({ success: false, message: `Bot ${botId} no encontrado` });
+    }
+    if (!canAccessBot(req.tenant, existing)) {
+      return res.status(403).json({ success: false, message: 'No tienes permisos para modificar este bot' });
+    }
+
+    const incomingFlow = req.body?.flow || req.body;
+    const validation = validateFlowDefinition(incomingFlow);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: 'El flujo tiene errores de estructura',
+        errors: validation.errors
+      });
+    }
+
+    const nextFlow = {
+      ...validation.normalizedFlow,
+      source: 'custom',
+      updatedAt: new Date().toISOString()
+    };
+
+    await BotRepository.update(botId, {
+      ...existing,
+      flow: nextFlow
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        flow: nextFlow,
+        warnings: validation.warnings
+      },
+      message: 'Flujo conversacional guardado correctamente'
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/bots/:botId/flow/reset
+ * Restaura el flujo base del template actual del bot.
+ */
+exports.resetBotFlow = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    const existing = await BotRepository.getById(botId);
+
+    if (!existing) {
+      return res.status(404).json({ success: false, message: `Bot ${botId} no encontrado` });
+    }
+    if (!canAccessBot(req.tenant, existing)) {
+      return res.status(403).json({ success: false, message: 'No tienes permisos para modificar este bot' });
+    }
+
+    const botConfig = await BotConfigResolver.resolve(botId);
+    const keepEnabled = Boolean(req.body?.enabled);
+    const defaultFlow = {
+      ...buildDefaultFlowFromBot(botConfig),
+      enabled: keepEnabled,
+      source: 'template',
+      updatedAt: new Date().toISOString()
+    };
+
+    await BotRepository.update(botId, {
+      ...existing,
+      flow: defaultFlow
+    });
+
+    return res.json({
+      success: true,
+      data: { flow: defaultFlow },
+      message: 'Flujo restaurado desde la plantilla del bot'
     });
   } catch (error) {
     next(error);

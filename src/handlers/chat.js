@@ -8,7 +8,18 @@ const BotRepository = require('../repositories/BotRepository');
  */
 exports.sendMessage = async (req, res, next) => {
   try {
-    const { botId = 'agenty', sessionId, message, history = [], channel = 'web', mode, userContact = null } = req.body;
+    const {
+      botId = 'agenty',
+      sessionId,
+      message,
+      history = [],
+      channel = 'web',
+      mode,
+      metadata = {},
+      interactiveReplyId = '',
+      includeTrace = false,
+      userContact = null
+    } = req.body;
 
     if (!message || message.trim() === '') {
       return res.status(400).json({
@@ -17,6 +28,12 @@ exports.sendMessage = async (req, res, next) => {
       });
     }
 
+    const mergedMetadata = {
+      ...(metadata && typeof metadata === 'object' ? metadata : {}),
+      ...(interactiveReplyId ? { interactiveReplyId } : {}),
+      ...(includeTrace ? { includeTrace: true } : {})
+    };
+
     const response = await AgentOrchestratorService.processMessage({
       botId,
       sessionId,
@@ -24,6 +41,7 @@ exports.sendMessage = async (req, res, next) => {
       history,
       channel,
       mode,
+      metadata: mergedMetadata,
       userContact
     });
 

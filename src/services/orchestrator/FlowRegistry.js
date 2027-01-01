@@ -8,6 +8,7 @@
  */
 const OrderFlowService = require('../OrderFlowService');
 const BookingFlowService = require('../BookingFlowService');
+const ConversationalFlowEngine = require('./flow/ConversationalFlowEngine');
 const SessionLifecycle = require('./SessionLifecycle');
 const BotConfigResolver = require('./BotConfigResolver');
 const { handleFlowOnly } = require('./handlers/flowOnlyHandler');
@@ -24,6 +25,33 @@ function registerFlow({ id, priority = 50, shouldRun, execute }) {
   }
   REGISTERED_FLOWS.sort((a, b) => a.priority - b.priority);
 }
+
+// 0. Motor de Flujo Conversacional Declarativo por Nodos (`bot.flow.enabled === true`)
+registerFlow({
+  id: 'conversational_flow',
+  priority: 5,
+  shouldRun: ({ botConfig }) => Boolean(botConfig?.flow?.enabled),
+  execute: async (ctx) => {
+    const flowRes = await ConversationalFlowEngine.executeTurn(ctx);
+    if (!flowRes) return null;
+
+    await SessionLifecycle.saveAssistantReply({
+      botId: ctx.botId,
+      sessionId: ctx.sessionId,
+      reply: flowRes.reply,
+      action: flowRes.action,
+      actionData: flowRes.actionData,
+      interactiveOptions: flowRes.interactiveOptions || null
+    });
+
+    // Solo exponer flowTrace cuando el simulador/panel lo solicita o en modo diagnóstico
+    if (!ctx.metadata?.includeTrace) {
+      delete flowRes.flowTrace;
+    }
+
+    return flowRes;
+  }
+});
 
 // 1. Flujo híbrido determinista de pedidos (0ms / $0 tokens en botones y pasos guiados)
 registerFlow({

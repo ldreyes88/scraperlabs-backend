@@ -29,7 +29,12 @@ scraperlab-backend/
 │   │   ├── orchestrator/
 │   │   │   ├── AgentAIClient.js        (Módulo IA plug-and-play: modo off/hybrid/full, proveedor, modelo, fallback, tono y guardrails desde bot.aiConfig)
 │   │   │   ├── CartStateService.js     (Fuente única de verdad del carrito unificado, moneda, deliveryModes, paymentMethods y horarios)
-│   │   │   ├── FlowRegistry.js         (Registro declarativo de flujos deterministas pre-IA enchufables: order_flow, booking_flow, faq_flow)
+│   │   │   ├── FlowRegistry.js         (Registro declarativo de flujos pre-IA enchufables: conversational_flow, order_flow, booking_flow, faq_flow)
+│   │   │   ├── flow/
+│   │   │   │   ├── BotFlowCompiler.js         (Compila templates a flujos JSON estándar de 5-7 nodos y valida integridad de grafos)
+│   │   │   │   ├── ChatNodeRegistry.js        (Registro enchufable de tipos de nodos conversacionales sin if en el motor)
+│   │   │   │   ├── ConversationalFlowEngine.js (Orquestador puro multi-turno con pausa/reanudación en session.metadata.flowState y flowTrace)
+│   │   │   │   └── nodes/                     (CHANNEL_TRIGGER, GREETING, ROUTER, SHOW_CATALOG ⭐, RAG_ANSWER, ASK_INPUT, CONDITION, ACTION_MODULE, RUN_PIPELINE)
 │   │   │   ├── BotConfigResolver.js    (Resolución declarativa de bot, capabilities, aiConfig, commerceProfile, sugerencias y triggers)
 │   │   │   ├── SessionLifecycle.js     (Sesiones DynamoDB, hidratación, Human Takeover, persistencia y FollowUp)
 │   │   │   ├── IntentRouter.js         (Guardrails configurables, atajos 0-tokens y clasificador composicional vía AgentAIClient)
