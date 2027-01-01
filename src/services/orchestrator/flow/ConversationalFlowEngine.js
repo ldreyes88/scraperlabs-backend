@@ -51,7 +51,11 @@ class ConversationalFlowEngine {
     metadata = {},
     userContact = null
   }) {
-    const flow = botConfig?.flow || bot?.flow || null;
+    const useDraft = Boolean(metadata?.useDraftFlow);
+    const rawFlow = useDraft
+      ? botConfig?.draftFlow || bot?.draftFlow || botConfig?.flow || bot?.flow || null
+      : botConfig?.flow || bot?.flow || null;
+    const flow = useDraft && rawFlow ? { ...rawFlow, enabled: true } : rawFlow;
     if (!flow || !flow.enabled || !Array.isArray(flow.nodes) || flow.nodes.length === 0) {
       return null;
     }

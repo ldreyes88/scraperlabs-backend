@@ -26,11 +26,14 @@ function registerFlow({ id, priority = 50, shouldRun, execute }) {
   REGISTERED_FLOWS.sort((a, b) => a.priority - b.priority);
 }
 
-// 0. Motor de Flujo Conversacional Declarativo por Nodos (`bot.flow.enabled === true`)
+// 0. Motor de Flujo Conversacional Declarativo por Nodos (`bot.flow.enabled === true` o borrador en simulador)
 registerFlow({
   id: 'conversational_flow',
   priority: 5,
-  shouldRun: ({ botConfig }) => Boolean(botConfig?.flow?.enabled),
+  shouldRun: ({ botConfig, metadata }) => {
+    if (metadata?.useDraftFlow && botConfig?.draftFlow?.nodes?.length > 0) return true;
+    return Boolean(botConfig?.flow?.enabled);
+  },
   execute: async (ctx) => {
     const flowRes = await ConversationalFlowEngine.executeTurn(ctx);
     if (!flowRes) return null;

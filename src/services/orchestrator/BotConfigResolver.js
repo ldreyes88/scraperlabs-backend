@@ -119,6 +119,7 @@ class BotConfigResolver {
       aiConfig,
       commerceProfile,
       flow: normalizedBot.flow || null,
+      draftFlow: normalizedBot.draftFlow || null,
       restrictedReply,
       whatsappSupportPhone,
       interactiveTriggers,

@@ -532,6 +532,7 @@ exports.updateBot = async (req, res, next) => {
       'paymentConfig',
       'interactiveTriggers',
       'flow',
+      'draftFlow',
       'adminPanels'
     ];
     for (const field of preservedFields) {
@@ -798,7 +799,9 @@ exports.getBotFlow = async (req, res, next) => {
     const botConfig = await BotConfigResolver.resolve(botId);
     const templateDefaultFlow = buildDefaultFlowFromBot(botConfig);
     const hasCustomFlow = Boolean(bot.flow && Array.isArray(bot.flow.nodes) && bot.flow.nodes.length > 0);
-    const effectiveFlow = hasCustomFlow ? bot.flow : templateDefaultFlow;
+    const publishedFlow = hasCustomFlow ? bot.flow : templateDefaultFlow;
+    const hasDraftFlow = Boolean(bot.draftFlow && Array.isArray(bot.draftFlow.nodes) && bot.draftFlow.nodes.length > 0);
+    const effectiveFlow = hasDraftFlow ? bot.draftFlow : publishedFlow;
 
     // Estadísticas de destacados ⭐ en productos y servicios
     const [products, allPipelines] = await Promise.all([
@@ -829,7 +832,11 @@ exports.getBotFlow = async (req, res, next) => {
       data: {
         botId: bot.botId,
         flow: effectiveFlow,
-        isCustom: hasCustomFlow,
+        publishedFlow,
+        draftFlow: hasDraftFlow ? bot.draftFlow : null,
+        hasUnpublishedChanges: hasDraftFlow,
+        publishedAt: publishedFlow?.publishedAt || publishedFlow?.updatedAt || null,
+        isCustom: hasCustomFlow || hasDraftFlow,
         templateDefaultFlow,
         nodeCatalog: NODE_CATALOG,
         availablePipelines,
@@ -863,6 +870,7 @@ exports.updateBotFlow = async (req, res, next) => {
     }
 
     const incomingFlow = req.body?.flow || req.body;
+    const saveMode = req.body?.mode === 'draft' ? 'draft' : 'publish';
     const validation = validateFlowDefinition(incomingFlow);
     if (!validation.valid) {
       return res.status(400).json({
@@ -872,24 +880,106 @@ exports.updateBotFlow = async (req, res, next) => {
       });
     }
 
+    const nowIso = new Date().toISOString();
     const nextFlow = {
       ...validation.normalizedFlow,
       source: 'custom',
-      updatedAt: new Date().toISOString()
+      updatedAt: nowIso,
+      ...(saveMode === 'publish' ? { publishedAt: nowIso } : {})
     };
+
+    if (saveMode === 'draft') {
+      await BotRepository.update(botId, {
+        ...existing,
+        draftFlow: nextFlow
+      });
+
+      return res.json({
+        success: true,
+        data: {
+          flow: nextFlow,
+          draftFlow: nextFlow,
+          hasUnpublishedChanges: true,
+          warnings: validation.warnings
+        },
+        message: 'Borrador guardado (sin afectar clientes reales hasta publicar)'
+      });
+    }
 
     await BotRepository.update(botId, {
       ...existing,
-      flow: nextFlow
+      flow: nextFlow,
+      draftFlow: null
     });
 
     return res.json({
       success: true,
       data: {
         flow: nextFlow,
+        publishedFlow: nextFlow,
+        draftFlow: null,
+        hasUnpublishedChanges: false,
+        publishedAt: nowIso,
         warnings: validation.warnings
       },
-      message: 'Flujo conversacional guardado correctamente'
+      message: 'Flujo conversacional publicado correctamente'
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/bots/:botId/flow/publish
+ * Promueve el borrador (`bot.draftFlow`) o el flujo enviado a producción (`bot.flow`).
+ */
+exports.publishBotFlow = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    const existing = await BotRepository.getById(botId);
+
+    if (!existing) {
+      return res.status(404).json({ success: false, message: `Bot ${botId} no encontrado` });
+    }
+    if (!canAccessBot(req.tenant, existing)) {
+      return res.status(403).json({ success: false, message: 'No tienes permisos para modificar este bot' });
+    }
+
+    const candidateFlow = req.body?.flow || existing.draftFlow || existing.flow;
+    const validation = validateFlowDefinition(candidateFlow);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: 'No se puede publicar: el flujo tiene errores de estructura',
+        errors: validation.errors
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const publishedFlow = {
+      ...validation.normalizedFlow,
+      source: 'custom',
+      updatedAt: nowIso,
+      publishedAt: nowIso
+    };
+
+    await BotRepository.update(botId, {
+      ...existing,
+      flow: publishedFlow,
+      draftFlow: null
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        flow: publishedFlow,
+        publishedFlow,
+        draftFlow: null,
+        hasUnpublishedChanges: false,
+        publishedAt: nowIso,
+        warnings: validation.warnings
+      },
+      message: 'Flujo publicado en producción correctamente'
     });
   } catch (error) {
     next(error);
@@ -923,7 +1013,8 @@ exports.resetBotFlow = async (req, res, next) => {
 
     await BotRepository.update(botId, {
       ...existing,
-      flow: defaultFlow
+      flow: defaultFlow,
+      draftFlow: null
     });
 
     return res.json({

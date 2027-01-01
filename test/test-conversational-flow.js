@@ -321,7 +321,48 @@ async function runTests() {
     channel: 'web'
   });
   assert.strictEqual(legacyRes, null, 'Bots con flow.enabled=false deben caer limpiamente al flujo clásico');
-  console.log('✅ Test 5 OK: Validación de grafos + Compatibilidad 100% con bots legacy\n');
+
+  // -------------------------------------------------------------------
+  // TEST 6: SEND_MESSAGE (texto + PDF/media 0 tokens) + modo borrador (useDraftFlow)
+  // -------------------------------------------------------------------
+  const draftFlow = {
+    enabled: false,
+    version: 1,
+    startNodeId: 'trigger_in',
+    nodes: [
+      { id: 'trigger_in', type: 'CHANNEL_TRIGGER', label: 'Entrada', config: { channels: ['web', 'whatsapp'] }, next: 'send_pdf' },
+      {
+        id: 'send_pdf',
+        type: 'SEND_MESSAGE',
+        label: 'Enviar catálogo PDF',
+        config: {
+          message: '¡Hola! Aquí tienes nuestro catálogo actualizado de *{{bot.name}}*:',
+          mediaUrl: 'https://agentylabs.com.co/catalogo.pdf',
+          mediaLabel: 'Catálogo PDF',
+          waitForInput: true
+        },
+        next: null
+      }
+    ]
+  };
+  assert.strictEqual(validateFlowDefinition(draftFlow).valid, true);
+  const draftCfg = buildBotConfig({ ...storeBot, flow: { enabled: false, nodes: [] }, draftFlow });
+  const s6 = 'sess_draft_1';
+  memorySessions.set(s6, { sessionId: s6, metadata: {} });
+  const d1 = await ConversationalFlowEngine.executeTurn({
+    botConfig: draftCfg,
+    bot: draftCfg.bot,
+    botId: storeBot.botId,
+    session: memorySessions.get(s6),
+    sessionId: s6,
+    message: 'Hola',
+    channel: 'web',
+    metadata: { useDraftFlow: true }
+  });
+  assert(d1.reply.includes('https://agentylabs.com.co/catalogo.pdf'), 'SEND_MESSAGE debe incluir mediaUrl');
+  assert(d1.flowTrace.some((x) => x.type === 'SEND_MESSAGE'), 'Trace debe registrar SEND_MESSAGE en modo borrador');
+
+  console.log('✅ Test 5 & 6 OK: Validación, bots legacy, SEND_MESSAGE y modo borrador (useDraftFlow)\n');
   console.log('🎉 TODAS LAS PRUEBAS E2E DEL MOTOR DE FLUJOS PASARON.');
 }
 

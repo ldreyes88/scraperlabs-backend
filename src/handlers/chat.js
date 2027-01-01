@@ -18,6 +18,7 @@ exports.sendMessage = async (req, res, next) => {
       metadata = {},
       interactiveReplyId = '',
       includeTrace = false,
+      useDraftFlow = false,
       userContact = null
     } = req.body;
 
@@ -31,7 +32,8 @@ exports.sendMessage = async (req, res, next) => {
     const mergedMetadata = {
       ...(metadata && typeof metadata === 'object' ? metadata : {}),
       ...(interactiveReplyId ? { interactiveReplyId } : {}),
-      ...(includeTrace ? { includeTrace: true } : {})
+      ...(includeTrace ? { includeTrace: true } : {}),
+      ...(useDraftFlow ? { useDraftFlow: true } : {})
     };
 
     const response = await AgentOrchestratorService.processMessage({

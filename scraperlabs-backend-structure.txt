@@ -33,8 +33,8 @@ scraperlab-backend/
 │   │   │   ├── flow/
 │   │   │   │   ├── BotFlowCompiler.js         (Compila templates a flujos JSON estándar de 5-7 nodos y valida integridad de grafos)
 │   │   │   │   ├── ChatNodeRegistry.js        (Registro enchufable de tipos de nodos conversacionales sin if en el motor)
-│   │   │   │   ├── ConversationalFlowEngine.js (Orquestador puro multi-turno con pausa/reanudación en session.metadata.flowState y flowTrace)
-│   │   │   │   └── nodes/                     (CHANNEL_TRIGGER, GREETING, ROUTER, SHOW_CATALOG ⭐, RAG_ANSWER, ASK_INPUT, CONDITION, ACTION_MODULE, RUN_PIPELINE)
+│   │   │   │   ├── ConversationalFlowEngine.js (Orquestador puro multi-turno con pausa/reanudación, modo borrador draftFlow y flowTrace)
+│   │   │   │   └── nodes/                     (CHANNEL_TRIGGER, GREETING, ROUTER, SHOW_CATALOG ⭐, RAG_ANSWER, ASK_INPUT, SEND_MESSAGE, CONDITION, ACTION_MODULE, RUN_PIPELINE)
 │   │   │   ├── BotConfigResolver.js    (Resolución declarativa de bot, capabilities, aiConfig, commerceProfile, sugerencias y triggers)
 │   │   │   ├── SessionLifecycle.js     (Sesiones DynamoDB, hidratación, Human Takeover, persistencia y FollowUp)
 │   │   │   ├── IntentRouter.js         (Guardrails configurables, atajos 0-tokens y clasificador composicional vía AgentAIClient)

@@ -63,6 +63,15 @@ const NODE_CATALOG = [
     description: 'Solicita un dato al cliente (texto, número, correo, teléfono u opción) y lo guarda en variables.'
   },
   {
+    type: 'SEND_MESSAGE',
+    label: 'Enviar mensaje, imagen o PDF (0 tokens)',
+    shortLabel: 'Mensaje / Media',
+    category: 'knowledge',
+    waitsForInput: false,
+    deletable: true,
+    description: 'Envía texto informativo, imagen, catálogo PDF o enlace sin consumir tokens IA.'
+  },
+  {
     type: 'CONDITION',
     label: 'Condición / Bifurcación',
     shortLabel: 'Condición',

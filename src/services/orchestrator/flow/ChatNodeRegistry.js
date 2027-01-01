@@ -10,6 +10,7 @@ const { handleRouter } = require('./nodes/routerNode');
 const { handleCatalogShowcase } = require('./nodes/catalogShowcaseNode');
 const { handleRagAnswer } = require('./nodes/ragAnswerNode');
 const { handleAskInput } = require('./nodes/askInputNode');
+const { handleSendMessage } = require('./nodes/sendMessageNode');
 const { handleCondition } = require('./nodes/conditionNode');
 const { handleActionModule } = require('./nodes/actionModuleNode');
 const { handleRunPipeline } = require('./nodes/runPipelineNode');
@@ -22,6 +23,7 @@ const CHAT_NODE_HANDLERS = {
   SHOW_CATALOG: handleCatalogShowcase,
   RAG_ANSWER: handleRagAnswer,
   ASK_INPUT: handleAskInput,
+  SEND_MESSAGE: handleSendMessage,
   CONDITION: handleCondition,
   ACTION_MODULE: handleActionModule,
   RUN_PIPELINE: handleRunPipeline
