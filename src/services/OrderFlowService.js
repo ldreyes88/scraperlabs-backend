@@ -727,15 +727,27 @@ class OrderFlowService {
           value: `${q} ${q === 1 ? profile.unitLabel : profile.unitPlural}`
         }));
 
+        if (profile.allowCustomQuantity !== false) {
+          qtyButtons.push({
+            id: 'ord:qty:custom',
+            title: '✏️ Otra cantidad',
+            description: `Escribe el número de ${profile.unitPlural} (máx. ${profile.maxQuantity})`,
+            value: 'Otra cantidad'
+          });
+        }
+
+        const isList = qtyButtons.length > 3;
+
         return {
           reply: `Elegiste *${chosen.name}* (${CartStateService.formatMoney(chosen.price, profile)}).${
             chosen.description ? `\n_${chosen.description}_` : ''
-          }\n\n¿Cuántas ${profile.unitPlural} deseas agregar? *(Puedes tocar un botón o escribir un número)*`,
+          }\n\n¿Cuántas ${profile.unitPlural} deseas agregar? *(Elige una opción o escribe el número)*`,
           action: 'ORDER_FLOW_PICK_QTY',
           actionData: { step: 'PICK_QTY', sku: chosen.sku },
           interactiveOptions: {
-            type: 'buttons',
-            buttonLabel: 'Cantidad',
+            type: isList ? 'list' : 'buttons',
+            buttonLabel: 'Elegir cantidad',
+            sectionTitle: 'Cantidad',
             items: qtyButtons
           }
         };
@@ -743,18 +755,43 @@ class OrderFlowService {
       if (rawText.includes('?')) return null;
     }
 
-    // 3. Selección de cantidad
-    if (flow.step === 'PICK_QTY' && flow.pendingProduct) {
+    // 3. Selección de cantidad (preset o "✏️ Otra cantidad" esperando número)
+    if ((flow.step === 'PICK_QTY' || flow.step === 'PICK_QTY_CUSTOM') && flow.pendingProduct) {
+      const wantsCustomQty =
+        replyId === 'ord:qty:custom' ||
+        norm === 'otra cantidad' ||
+        norm === 'otra' ||
+        norm === 'otro numero' ||
+        norm === 'mas cantidad';
+
+      if (wantsCustomQty) {
+        flow.step = 'PICK_QTY_CUSTOM';
+        await CartStateService.save(sessionId, flow);
+        return {
+          reply: `Perfecto ✏️ ¿Cuántas *${profile.unitPlural}* de *${flow.pendingProduct.name}* deseas agregar?\n\nEscribe solo el número (ej. 4, 6 o 12; máximo ${profile.maxQuantity}).`,
+          action: 'ORDER_FLOW_PICK_QTY_CUSTOM',
+          actionData: { step: 'PICK_QTY_CUSTOM', sku: flow.pendingProduct.sku }
+        };
+      }
+
       let qty = null;
-      if (replyId.startsWith('ord:qty:')) {
+      if (replyId.startsWith('ord:qty:') && replyId !== 'ord:qty:custom') {
         qty = parseInt(replyId.replace('ord:qty:', ''), 10);
       } else {
         const match =
-          norm.match(/^(\d{1,3})\b/) ||
-          norm.match(/\b(\d{1,3})\s*(unidad|unidades|und|cajas?|frascos?|paquetes?)?\b/);
+          norm.match(/^(\d{1,4})\b/) ||
+          norm.match(/\b(\d{1,4})\s*(unidad|unidades|und|cajas?|frascos?|paquetes?)?\b/);
         if (match && !rawText.includes('?')) {
           qty = parseInt(match[1], 10);
         }
+      }
+
+      if (qty && qty > profile.maxQuantity) {
+        return {
+          reply: `La cantidad máxima por producto es de *${profile.maxQuantity} ${profile.unitPlural}*. Por favor escribe un número entre 1 y ${profile.maxQuantity}:`,
+          action: 'ORDER_FLOW_PICK_QTY_INVALID',
+          actionData: { step: flow.step, maxQuantity: profile.maxQuantity }
+        };
       }
 
       if (qty && qty > 0 && qty <= profile.maxQuantity) {
@@ -774,6 +811,14 @@ class OrderFlowService {
           profile,
           `✅ Agregado al carrito: *${qty}x ${prod.name}*.`
         );
+      }
+
+      if (flow.step === 'PICK_QTY_CUSTOM' && !rawText.includes('?')) {
+        return {
+          reply: `Por favor escribe solo el número de *${profile.unitPlural}* que deseas de *${flow.pendingProduct.name}* (ej. 5):`,
+          action: 'ORDER_FLOW_PICK_QTY_CUSTOM',
+          actionData: { step: 'PICK_QTY_CUSTOM', sku: flow.pendingProduct.sku }
+        };
       }
       if (rawText.includes('?')) return null;
     }

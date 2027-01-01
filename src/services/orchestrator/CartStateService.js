@@ -236,11 +236,22 @@ class CartStateService {
         ? flowCfg.checkoutSteps
         : defaultSteps;
 
-    // 4. Cantidades y paginación
-    const quantityPresets =
+    // 4. Cantidades y paginación (hasta 9 presets + opción automática "✏️ Otra cantidad" = máx 10 en lista WhatsApp)
+    const rawQtyPresets =
       Array.isArray(flowCfg.quantityPresets) && flowCfg.quantityPresets.length > 0
-        ? flowCfg.quantityPresets.map((n) => Math.max(1, Number(n) || 1)).slice(0, 3)
+        ? flowCfg.quantityPresets
         : [1, 2, 3];
+    const quantityPresets = [
+      ...new Set(
+        rawQtyPresets
+          .map((n) => parseInt(n, 10))
+          .filter((n) => Number.isFinite(n) && n > 0)
+      )
+    ].slice(0, 9);
+    if (quantityPresets.length === 0) {
+      quantityPresets.push(1, 2, 3);
+    }
+    const allowCustomQuantity = flowCfg.allowCustomQuantity !== false;
 
     const maxQuantity = Math.max(1, Number(flowCfg.maxQuantity) || 99);
     const unitLabel = flowCfg.unitLabel || 'unidad';
@@ -282,6 +293,7 @@ class CartStateService {
       paymentMethods,
       checkoutSteps,
       quantityPresets,
+      allowCustomQuantity,
       maxQuantity,
       unitLabel,
       unitPlural,
