@@ -211,6 +211,7 @@ const LEGACY_BOT_PROFILES = {
   oferty: {
     template: 'live_commerce',
     defaultCapabilities: ['live_price_compare', 'gift_advisor'],
+    defaultAdminPanels: { aiEngine: true, payments: true },
     fallbackBot: {
       botId: 'oferty',
       name: 'Oferty',
@@ -240,6 +241,7 @@ const LEGACY_BOT_PROFILES = {
   agenty: {
     template: 'lead_sales',
     defaultCapabilities: ['lead_capture'],
+    defaultAdminPanels: { aiEngine: true, payments: true },
     whatsappFirstGreeting: {
       textTemplate:
         '¡Hola{{firstName}}! Soy *{{botName}}*, el asistente oficial de *AgentyLabs* 🤖\n\nPuedo ayudarte a activar agentes de IA en WhatsApp Cloud API y Web (citas, catálogo con stock o soporte), monitoreo de precios y entrega de datos estructurados en Excel, CSV o JSON.\n\n¿En qué te puedo colaborar hoy?',
@@ -376,9 +378,28 @@ function resolveBotTemplate(bot = {}) {
   };
 }
 
+function resolveAdminPanels(bot = {}) {
+  const legacyDefaults =
+    LEGACY_BOT_PROFILES[bot?.botId]?.defaultAdminPanels ||
+    LEGACY_BOT_PROFILES[bot?.clientId]?.defaultAdminPanels ||
+    {};
+  const saved = bot?.adminPanels && typeof bot.adminPanels === 'object' ? bot.adminPanels : {};
+  return {
+    aiEngine:
+      typeof saved.aiEngine === 'boolean'
+        ? saved.aiEngine
+        : Boolean(legacyDefaults.aiEngine),
+    payments:
+      typeof saved.payments === 'boolean'
+        ? saved.payments
+        : Boolean(legacyDefaults.payments)
+  };
+}
+
 module.exports = {
   BOT_TEMPLATES,
   TEMPLATE_ALIASES,
   LEGACY_BOT_PROFILES,
-  resolveBotTemplate
+  resolveBotTemplate,
+  resolveAdminPanels
 };

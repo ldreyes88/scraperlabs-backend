@@ -13,6 +13,7 @@ const {
 const S3MediaService = require('../services/S3MediaService');
 const WhatsAppService = require('../services/WhatsAppService');
 const { hasCapability } = require('../config/plans');
+const { resolveAdminPanels } = require('../config/botTemplates');
 const { sanitizePaymentConfig, mergePaymentConfig } = require('../utils/paymentConfigSanitizer');
 const { successResponse, errorResponse } = require('../utils/response');
 
@@ -55,7 +56,10 @@ exports.getAllBots = async (req, res, next) => {
 
     return res.json({
       success: true,
-      data: bots,
+      data: bots.map((b) => ({
+        ...b,
+        adminPanels: resolveAdminPanels(b)
+      })),
       total: bots.length,
       plan: tenant?.plan || 'free',
       planName: tenant?.planName || 'Prueba Gratis',
@@ -95,6 +99,7 @@ exports.getBot = async (req, res, next) => {
       success: true,
       data: {
         ...bot,
+        adminPanels: resolveAdminPanels(bot),
         ...(bot.paymentConfig ? { paymentConfig: sanitizePaymentConfig(bot.paymentConfig) } : {})
       }
     });
@@ -246,7 +251,8 @@ exports.createBot = async (req, res, next) => {
       followUpConfig: requestedFollowUpConfig,
       paymentConfig: requestedPaymentConfig,
       interactiveTriggers: requestedInteractiveTriggers,
-      flow: requestedFlow
+      flow: requestedFlow,
+      adminPanels: requestedAdminPanels
     } = req.body;
     const tenant = req.tenant;
 
@@ -360,6 +366,14 @@ exports.createBot = async (req, res, next) => {
       ...(requestedPaymentConfig ? { paymentConfig: requestedPaymentConfig } : {}),
       ...(Array.isArray(requestedInteractiveTriggers) ? { interactiveTriggers: requestedInteractiveTriggers } : {}),
       ...(requestedFlow ? { flow: requestedFlow } : {}),
+      ...((!tenant || tenant.isAdmin) && requestedAdminPanels && typeof requestedAdminPanels === 'object'
+        ? {
+            adminPanels: {
+              aiEngine: Boolean(requestedAdminPanels.aiEngine),
+              payments: Boolean(requestedAdminPanels.payments)
+            }
+          }
+        : {}),
       systemPrompt: resolvedAiEnabled ? (systemPrompt || '') : '',
       avatarUrl: avatarUrl || '/images/scrapy.png',
       targetUrls: resolvedTargetUrls,
@@ -408,6 +422,7 @@ exports.updateBot = async (req, res, next) => {
 
     // Impedir que un usuario no admin mueva el bot a un tenant que no le pertenece o active funciones fuera de su plan
     if (req.tenant && !req.tenant.isAdmin) {
+      delete payload.adminPanels;
       if (payload.clientId && !req.tenant.clientIds.includes(payload.clientId)) {
         payload.clientId = existing.clientId;
       }
@@ -497,6 +512,13 @@ exports.updateBot = async (req, res, next) => {
       payload.paymentConfig = mergePaymentConfig(existing?.paymentConfig, payload.paymentConfig);
     }
 
+    if ((!req.tenant || req.tenant.isAdmin) && payload.adminPanels && typeof payload.adminPanels === 'object') {
+      payload.adminPanels = {
+        aiEngine: Boolean(payload.adminPanels.aiEngine),
+        payments: Boolean(payload.adminPanels.payments)
+      };
+    }
+
     // Preservar siempre configuraciones modulares/declarativas si un formulario parcial no las envió
     const preservedFields = [
       'template',
@@ -509,7 +531,8 @@ exports.updateBot = async (req, res, next) => {
       'liveCommerceConfig',
       'paymentConfig',
       'interactiveTriggers',
-      'flow'
+      'flow',
+      'adminPanels'
     ];
     for (const field of preservedFields) {
       if (payload[field] === undefined && existing?.[field] !== undefined) {
@@ -523,6 +546,7 @@ exports.updateBot = async (req, res, next) => {
       success: true,
       data: {
         ...updated,
+        adminPanels: resolveAdminPanels(updated),
         ...(updated.paymentConfig ? { paymentConfig: sanitizePaymentConfig(updated.paymentConfig) } : {})
       },
       message: `Bot ${botId} actualizado exitosamente`

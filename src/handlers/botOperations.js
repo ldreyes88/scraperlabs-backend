@@ -9,6 +9,7 @@ const AgentAIClient = require('../services/orchestrator/AgentAIClient');
 const { sanitizePaymentConfig, mergePaymentConfig } = require('../utils/paymentConfigSanitizer');
 const { nowColombiaISO } = require('../utils/time');
 const { hasCapability } = require('../config/plans');
+const { resolveAdminPanels } = require('../config/botTemplates');
 
 const ensureBotAccess = async (req, botId) => {
   const bot = await BotRepository.getById(botId);
@@ -50,6 +51,7 @@ exports.getOperationsConfig = async (req, res, next) => {
         capabilities: Array.isArray(bot.capabilities) ? bot.capabilities : [],
         aiEnabled: bot.aiEnabled !== false,
         planAllowsAI,
+        adminPanels: resolveAdminPanels(bot),
         aiConfig: resolvedAiConfig,
         paymentConfig: sanitizePaymentConfig(bot.paymentConfig),
         leadConfig: bot.leadConfig || {
@@ -119,7 +121,8 @@ exports.updateOperationsConfig = async (req, res, next) => {
       aiConfig,
       paymentConfig,
       leadConfig,
-      liveCommerceConfig
+      liveCommerceConfig,
+      adminPanels
     } = req.body || {};
     const tenant = req.tenant;
 
@@ -182,7 +185,21 @@ exports.updateOperationsConfig = async (req, res, next) => {
     if (leadConfig !== undefined) updatePayload.leadConfig = leadConfig;
     if (liveCommerceConfig !== undefined) updatePayload.liveCommerceConfig = liveCommerceConfig;
 
-    if (aiConfig !== undefined) {
+    // Solo el administrador puede cambiar las directivas de paneles avanzados (Motor IA / Pagos)
+    if ((!tenant || tenant.isAdmin) && adminPanels && typeof adminPanels === 'object') {
+      updatePayload.adminPanels = {
+        aiEngine: Boolean(adminPanels.aiEngine),
+        payments: Boolean(adminPanels.payments)
+      };
+    }
+
+    const effectiveAdminPanels = resolveAdminPanels({
+      ...existingBot,
+      ...(updatePayload.adminPanels ? { adminPanels: updatePayload.adminPanels } : {})
+    });
+    const isAdminUser = !tenant || Boolean(tenant.isAdmin);
+
+    if (aiConfig !== undefined && (isAdminUser || effectiveAdminPanels.aiEngine)) {
       const planAllowsAI = !tenant || tenant.isAdmin || Boolean(tenant.aiEnabled);
       const nextAiConfig = planAllowsAI
         ? { ...aiConfig }
@@ -203,7 +220,7 @@ exports.updateOperationsConfig = async (req, res, next) => {
       }
     }
 
-    if (paymentConfig !== undefined) {
+    if (paymentConfig !== undefined && (isAdminUser || effectiveAdminPanels.payments)) {
       updatePayload.paymentConfig = mergePaymentConfig(existingBot.paymentConfig, paymentConfig);
     }
 
@@ -217,6 +234,7 @@ exports.updateOperationsConfig = async (req, res, next) => {
         template: updated.template,
         capabilities: updated.capabilities || [],
         aiEnabled: updated.aiEnabled !== false,
+        adminPanels: resolveAdminPanels(updated),
         aiConfig: AgentAIClient.resolveAIConfig(updated),
         paymentConfig: sanitizePaymentConfig(updated.paymentConfig),
         bookingConfig: updated.bookingConfig,
