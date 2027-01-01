@@ -533,6 +533,7 @@ exports.updateBot = async (req, res, next) => {
       'interactiveTriggers',
       'flow',
       'draftFlow',
+      'flowRef',
       'adminPanels'
     ];
     for (const field of preservedFields) {
@@ -803,11 +804,27 @@ exports.getBotFlow = async (req, res, next) => {
     const hasDraftFlow = Boolean(bot.draftFlow && Array.isArray(bot.draftFlow.nodes) && bot.draftFlow.nodes.length > 0);
     const effectiveFlow = hasDraftFlow ? bot.draftFlow : publishedFlow;
 
-    // Estadísticas de destacados ⭐ en productos y servicios
-    const [products, allPipelines] = await Promise.all([
+    // Estadísticas de destacados ⭐ en productos y servicios + bots disponibles para clonar/enlazar
+    const [products, allPipelines, accessibleBots] = await Promise.all([
       BotRecordRepository.listProducts(botId, { onlyActive: true }).catch(() => []),
-      PipelineRepository.getAll().catch(() => [])
+      PipelineRepository.getAll().catch(() => []),
+      (async () => {
+        if (!req.tenant || req.tenant.isAdmin) return BotRepository.getAll().catch(() => []);
+        const allowed = Array.isArray(req.tenant.clientIds) ? req.tenant.clientIds : [];
+        const lists = await Promise.all(allowed.map((cId) => BotRepository.getByClientId(cId).catch(() => [])));
+        return lists.flat();
+      })()
     ]);
+
+    const cloneableBots = (accessibleBots || [])
+      .filter((b) => b && b.botId && b.botId !== bot.botId)
+      .map((b) => ({
+        botId: b.botId,
+        name: b.name || b.botId,
+        template: b.template || 'services',
+        hasCustomFlow: Boolean(b.flow && Array.isArray(b.flow.nodes) && b.flow.nodes.length > 0),
+        flowEnabled: Boolean(b.flow?.enabled)
+      }));
 
     const services = Array.isArray(bot.bookingConfig?.services)
       ? bot.bookingConfig.services.filter((s) => s && s.active !== false)
@@ -832,6 +849,7 @@ exports.getBotFlow = async (req, res, next) => {
       data: {
         botId: bot.botId,
         flow: effectiveFlow,
+        flowRef: bot.flowRef || null,
         publishedFlow,
         draftFlow: hasDraftFlow ? bot.draftFlow : null,
         hasUnpublishedChanges: hasDraftFlow,
@@ -840,6 +858,7 @@ exports.getBotFlow = async (req, res, next) => {
         templateDefaultFlow,
         nodeCatalog: NODE_CATALOG,
         availablePipelines,
+        cloneableBots,
         featuredStats: {
           productsFeatured: products.filter((p) => Boolean(p.featured)).length,
           productsTotal: products.length,
@@ -888,9 +907,17 @@ exports.updateBotFlow = async (req, res, next) => {
       ...(saveMode === 'publish' ? { publishedAt: nowIso } : {})
     };
 
+    const nextFlowRef =
+      req.body?.flowRef !== undefined
+        ? req.body.flowRef
+          ? String(req.body.flowRef).trim()
+          : null
+        : existing.flowRef || null;
+
     if (saveMode === 'draft') {
       await BotRepository.update(botId, {
         ...existing,
+        flowRef: nextFlowRef,
         draftFlow: nextFlow
       });
 
@@ -898,6 +925,7 @@ exports.updateBotFlow = async (req, res, next) => {
         success: true,
         data: {
           flow: nextFlow,
+          flowRef: nextFlowRef,
           draftFlow: nextFlow,
           hasUnpublishedChanges: true,
           warnings: validation.warnings
@@ -908,6 +936,7 @@ exports.updateBotFlow = async (req, res, next) => {
 
     await BotRepository.update(botId, {
       ...existing,
+      flowRef: nextFlowRef,
       flow: nextFlow,
       draftFlow: null
     });
@@ -916,6 +945,7 @@ exports.updateBotFlow = async (req, res, next) => {
       success: true,
       data: {
         flow: nextFlow,
+        flowRef: nextFlowRef,
         publishedFlow: nextFlow,
         draftFlow: null,
         hasUnpublishedChanges: false,
@@ -1021,6 +1051,112 @@ exports.resetBotFlow = async (req, res, next) => {
       success: true,
       data: { flow: defaultFlow },
       message: 'Flujo restaurado desde la plantilla del bot'
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/bots/:botId/flow/clone
+ * Clona el flujo de otro bot autorizado (`sourceBotId`) como borrador o publicado,
+ * o vincula un flujo compartido vía `flowRef`.
+ */
+exports.cloneBotFlow = async (req, res, next) => {
+  try {
+    const { botId } = req.params;
+    const { sourceBotId, mode = 'draft', linkAsFlowRef = false } = req.body || {};
+
+    if (!sourceBotId) {
+      return res.status(400).json({ success: false, message: 'sourceBotId es requerido' });
+    }
+
+    const [targetBot, sourceBot] = await Promise.all([
+      BotRepository.getById(botId),
+      BotRepository.getById(sourceBotId)
+    ]);
+
+    if (!targetBot) {
+      return res.status(404).json({ success: false, message: `Bot destino ${botId} no encontrado` });
+    }
+    if (!sourceBot) {
+      return res.status(404).json({ success: false, message: `Bot origen ${sourceBotId} no encontrado` });
+    }
+    if (!canAccessBot(req.tenant, targetBot) || !canAccessBot(req.tenant, sourceBot)) {
+      return res.status(403).json({
+        success: false,
+        message: 'No tienes permisos sobre ambos bots para clonar el flujo'
+      });
+    }
+
+    if (linkAsFlowRef) {
+      await BotRepository.update(botId, {
+        ...targetBot,
+        flowRef: sourceBotId,
+        draftFlow: null
+      });
+      const sourceCfg = await BotConfigResolver.resolve(sourceBotId);
+      const effectiveSourceFlow =
+        sourceBot.flow && Array.isArray(sourceBot.flow.nodes) && sourceBot.flow.nodes.length > 0
+          ? sourceBot.flow
+          : buildDefaultFlowFromBot(sourceCfg);
+      return res.json({
+        success: true,
+        data: {
+          flow: effectiveSourceFlow,
+          flowRef: sourceBotId,
+          hasUnpublishedChanges: false
+        },
+        message: `Flujo vinculado al bot maestro "${sourceBot.name || sourceBotId}"`
+      });
+    }
+
+    const sourceCfg = await BotConfigResolver.resolve(sourceBotId);
+    const sourceFlow =
+      sourceBot.flow && Array.isArray(sourceBot.flow.nodes) && sourceBot.flow.nodes.length > 0
+        ? sourceBot.flow
+        : buildDefaultFlowFromBot(sourceCfg);
+
+    const validation = validateFlowDefinition(sourceFlow);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: 'El flujo de origen no es válido',
+        errors: validation.errors
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const clonedFlow = {
+      ...validation.normalizedFlow,
+      source: `cloned:${sourceBotId}`,
+      updatedAt: nowIso,
+      ...(mode === 'publish' ? { publishedAt: nowIso } : {})
+    };
+
+    if (mode === 'publish') {
+      await BotRepository.update(botId, {
+        ...targetBot,
+        flowRef: null,
+        flow: clonedFlow,
+        draftFlow: null
+      });
+      return res.json({
+        success: true,
+        data: { flow: clonedFlow, flowRef: null, hasUnpublishedChanges: false },
+        message: `Flujo clonado y publicado desde "${sourceBot.name || sourceBotId}"`
+      });
+    }
+
+    await BotRepository.update(botId, {
+      ...targetBot,
+      flowRef: null,
+      draftFlow: clonedFlow
+    });
+    return res.json({
+      success: true,
+      data: { flow: clonedFlow, draftFlow: clonedFlow, flowRef: null, hasUnpublishedChanges: true },
+      message: `Flujo clonado como borrador desde "${sourceBot.name || sourceBotId}"`
     });
   } catch (error) {
     next(error);

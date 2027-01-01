@@ -1,4 +1,5 @@
 const AnalyticsService = require('../services/AnalyticsService');
+const BotRepository = require('../repositories/BotRepository');
 
 // POST /api/analytics/track (Endpoint universal de telemetría multi-tenant)
 exports.trackEvent = async (req, res) => {
@@ -114,6 +115,44 @@ exports.getGrowth = async (req, res, next) => {
     res.set('Cache-Control', 'public, max-age=300, s-maxage=600');
     return res.json(growth);
   } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/analytics/bot-flow?botId=...&from=YYYY-MM-DD&to=YYYY-MM-DD
+exports.getBotFlowAnalytics = async (req, res, next) => {
+  try {
+    const { botId, from, to } = req.query;
+    if (!botId) {
+      return res.status(400).json({ success: false, message: 'El parámetro botId es requerido' });
+    }
+
+    const bot = await BotRepository.getById(botId);
+    if (!bot) {
+      return res.status(404).json({ success: false, message: `Bot ${botId} no encontrado` });
+    }
+
+    const tenant = req.tenant;
+    if (tenant && !tenant.isAdmin) {
+      const allowedClients = Array.isArray(tenant.clientIds) ? tenant.clientIds : [];
+      const hasAccess =
+        allowedClients.includes(bot.clientId) ||
+        (tenant.userId && bot.ownerUserId && bot.ownerUserId === tenant.userId);
+      if (!hasAccess) {
+        return res.status(403).json({
+          success: false,
+          message: 'No tienes permisos para ver la analítica de este bot'
+        });
+      }
+    }
+
+    const data = await AnalyticsService.getBotFlowAnalytics({ botId, from, to });
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    return res.json(data);
+  } catch (error) {
+    if (error.statusCode === 400) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
     next(error);
   }
 };

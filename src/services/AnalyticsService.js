@@ -1025,6 +1025,281 @@ class AnalyticsService {
       lifetime: lifetimeRes?.Item || null
     };
   }
+
+  /**
+   * Registra telemetría atómica diaria por turno y por nodo de flujo conversacional
+   * en `ScraperLab-Analytics` (`siteId: "botflow:<botId>"`, GSI `SiteDayIndex`).
+   */
+  static async trackBotFlowTurn({
+    botId,
+    sessionId = '',
+    channel = 'web',
+    trace = [],
+    action = '',
+    intent = ''
+  } = {}) {
+    if (!botId) return { ok: false };
+    const cleanBot = String(botId).trim();
+    const siteKey = `botflow:${cleanBot}`;
+    const now = Date.now();
+    const day = dayKey(now);
+    const ttl48h = Math.floor(now / 1000) + 48 * 60 * 60;
+    const ttl180d = Math.floor(now / 1000) + 180 * 24 * 60 * 60;
+
+    let isNewSession = false;
+    if (sessionId) {
+      const memKey = `bf#${cleanBot}#${day}#${sessionId}`;
+      if (!seenVisitorsMemory.has(memKey)) {
+        try {
+          await dynamoDB.send(
+            new PutCommand({
+              TableName: TABLES.ANALYTICS,
+              Item: {
+                pk: `DEDUP#BOTSESS#${cleanBot}#${day}#${sessionId}`,
+                siteId: siteKey,
+                ttl: ttl48h
+              },
+              ConditionExpression: 'attribute_not_exists(pk)'
+            })
+          );
+          isNewSession = true;
+          seenVisitorsMemory.add(memKey);
+        } catch (err) {
+          if (err.name === 'ConditionalCheckFailedException' || err.code === 'ConditionalCheckFailedException') {
+            seenVisitorsMemory.add(memKey);
+          }
+        }
+      }
+    }
+
+    const safeTrace = Array.isArray(trace) ? trace : [];
+    const typesHit = new Set(safeTrace.map((t) => String(t?.type || '').toUpperCase()));
+    const upperAction = String(action || '').toUpperCase();
+    const upperIntent = String(intent || '').toUpperCase();
+
+    const isGreeting = typesHit.has('GREETING') || upperAction === 'FLOW_GREETING' || upperIntent === 'GREETING';
+    const isShowcase =
+      typesHit.has('SHOW_CATALOG') ||
+      upperAction === 'FLOW_SHOW_CATALOG' ||
+      upperAction === 'ORDER_FLOW_PICK_PRODUCT' ||
+      upperAction === 'BOOKING_FLOW_SERVICES' ||
+      upperAction === 'BOOKING_FLOW_PICK_SERVICE';
+    const isRag =
+      typesHit.has('RAG_ANSWER') ||
+      upperAction === 'FLOW_RAG_ANSWER' ||
+      upperAction === 'FLOW_ONLY_REPLY' ||
+      upperIntent === 'INFO';
+    const isHandoff =
+      upperAction === 'HUMAN_HANDOFF' ||
+      upperAction === 'OPEN_WHATSAPP' ||
+      upperIntent === 'WHATSAPP';
+    const isAction =
+      !isHandoff &&
+      (typesHit.has('ACTION_MODULE') ||
+        upperIntent === 'ORDER' ||
+        upperIntent === 'BOOKING' ||
+        upperIntent === 'LEAD' ||
+        upperAction.startsWith('ORDER_') ||
+        upperAction.startsWith('BOOKING_'));
+    const isCompleted = [
+      'ORDER_CONFIRMED',
+      'ORDER_FLOW_CONFIRMED',
+      'ORDER_CREATED',
+      'BOOKING_CONFIRMED',
+      'BOOKING_FLOW_CONFIRMED',
+      'LEAD_CAPTURED',
+      'PAYMENT_LINK_CREATED'
+    ].includes(upperAction);
+
+    const addParts = ['turns :one'];
+    const exprValues = {
+      ':one': 1,
+      ':sid': siteKey,
+      ':day': day,
+      ':ttl': ttl180d,
+      ':recType': 'botflow_summary',
+      ':bid': cleanBot
+    };
+
+    if (isNewSession) addParts.push('uniqueSessions :one');
+    if (channel === 'whatsapp') addParts.push('channelWhatsapp :one');
+    else addParts.push('channelWeb :one');
+
+    if (typesHit.has('CHANNEL_TRIGGER') || isNewSession) addParts.push('stageEntry :one');
+    if (isGreeting) addParts.push('stageGreeting :one');
+    if (isShowcase) addParts.push('stageShowcase :one');
+    if (isRag) addParts.push('stageRag :one');
+    if (isAction) addParts.push('stageAction :one');
+    if (isHandoff) addParts.push('stageHandoff :one');
+    if (isCompleted) addParts.push('stageCompleted :one');
+
+    const ops = [
+      dynamoDB.send(
+        new UpdateCommand({
+          TableName: TABLES.ANALYTICS,
+          Key: { pk: `BOTFLOW#${cleanBot}#DAY#${day}` },
+          UpdateExpression: `SET siteId = :sid, aggDay = :day, botId = :bid, recordType = :recType, #ttl = :ttl ADD ${addParts.join(', ')}`,
+          ExpressionAttributeNames: { '#ttl': 'ttl' },
+          ExpressionAttributeValues: exprValues
+        })
+      )
+    ];
+
+    // Contadores granulares por nodo ejecutado en el turno
+    const seenNodesInTurn = new Set();
+    for (const step of safeTrace) {
+      if (!step?.nodeId || step.status === 'SKIPPED' || seenNodesInTurn.has(step.nodeId)) continue;
+      seenNodesInTurn.add(step.nodeId);
+      const safeNodeId = String(step.nodeId).slice(0, 64);
+      ops.push(
+        dynamoDB.send(
+          new UpdateCommand({
+            TableName: TABLES.ANALYTICS,
+            Key: { pk: `BOTFLOW_NODE#${cleanBot}#${safeNodeId}#DAY#${day}` },
+            UpdateExpression:
+              'SET siteId = :sid, aggDay = :day, botId = :bid, nodeId = :nid, nodeType = :ntype, nodeLabel = :nlabel, recordType = :recType, #ttl = :ttl ADD hits :one',
+            ExpressionAttributeNames: { '#ttl': 'ttl' },
+            ExpressionAttributeValues: {
+              ':sid': siteKey,
+              ':day': day,
+              ':bid': cleanBot,
+              ':nid': safeNodeId,
+              ':ntype': String(step.type || 'UNKNOWN'),
+              ':nlabel': String(step.label || safeNodeId).slice(0, 80),
+              ':recType': 'botflow_node',
+              ':ttl': ttl180d,
+              ':one': 1
+            }
+          })
+        )
+      );
+    }
+
+    await Promise.allSettled(ops);
+    return { ok: true };
+  }
+
+  /**
+   * Consulta el embudo de conversión y rendimiento por nodo de un bot en un rango de fechas
+   * (`GET /api/analytics/bot-flow?botId=...&from=YYYY-MM-DD&to=YYYY-MM-DD`).
+   */
+  static async getBotFlowAnalytics({ botId, from, to } = {}) {
+    if (!botId) {
+      const err = new Error('botId es requerido');
+      err.statusCode = 400;
+      throw err;
+    }
+    const cleanBot = String(botId).trim();
+    const today = dayKey();
+    const fromDay = isValidDayString(from) ? from : today;
+    const toDay = isValidDayString(to) ? to : fromDay;
+
+    if (fromDay > toDay) {
+      const err = new Error('La fecha inicial no puede ser mayor a la fecha final');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const items = await querySiteDayRange(`botflow:${cleanBot}`, fromDay, toDay);
+
+    const totals = {
+      uniqueSessions: 0,
+      turns: 0,
+      channelWhatsapp: 0,
+      channelWeb: 0,
+      stageEntry: 0,
+      stageGreeting: 0,
+      stageShowcase: 0,
+      stageRag: 0,
+      stageAction: 0,
+      stageHandoff: 0,
+      stageCompleted: 0
+    };
+
+    const dailyMap = new Map();
+    const nodeMap = new Map();
+
+    for (const item of items) {
+      if (item.recordType === 'botflow_summary') {
+        totals.uniqueSessions += Number(item.uniqueSessions) || 0;
+        totals.turns += Number(item.turns) || 0;
+        totals.channelWhatsapp += Number(item.channelWhatsapp) || 0;
+        totals.channelWeb += Number(item.channelWeb) || 0;
+        totals.stageEntry += Number(item.stageEntry) || 0;
+        totals.stageGreeting += Number(item.stageGreeting) || 0;
+        totals.stageShowcase += Number(item.stageShowcase) || 0;
+        totals.stageRag += Number(item.stageRag) || 0;
+        totals.stageAction += Number(item.stageAction) || 0;
+        totals.stageHandoff += Number(item.stageHandoff) || 0;
+        totals.stageCompleted += Number(item.stageCompleted) || 0;
+
+        const d = item.aggDay;
+        if (d) {
+          const prev = dailyMap.get(d) || { day: d, turns: 0, uniqueSessions: 0, completed: 0 };
+          prev.turns += Number(item.turns) || 0;
+          prev.uniqueSessions += Number(item.uniqueSessions) || 0;
+          prev.completed += Number(item.stageCompleted) || 0;
+          dailyMap.set(d, prev);
+        }
+      } else if (item.recordType === 'botflow_node' && item.nodeId) {
+        const prev = nodeMap.get(item.nodeId) || {
+          nodeId: item.nodeId,
+          nodeType: item.nodeType || 'UNKNOWN',
+          label: item.nodeLabel || item.nodeId,
+          hits: 0
+        };
+        prev.hits += Number(item.hits) || 0;
+        if (item.nodeLabel) prev.label = item.nodeLabel;
+        if (item.nodeType) prev.nodeType = item.nodeType;
+        nodeMap.set(item.nodeId, prev);
+      }
+    }
+
+    const baseDenominator = Math.max(totals.uniqueSessions, totals.stageEntry, totals.turns, 1);
+    const pct = (n) => Math.min(100, Math.round((n / baseDenominator) * 100));
+
+    const funnel = [
+      { key: 'entry', stage: '1. Entrada (WhatsApp / Web)', count: Math.max(totals.uniqueSessions, totals.stageEntry), pct: 100 },
+      { key: 'greeting', stage: '2. Saludo inicial', count: totals.stageGreeting, pct: pct(totals.stageGreeting) },
+      { key: 'showcase', stage: '3. Vitrina Productos / Servicios ⭐', count: totals.stageShowcase, pct: pct(totals.stageShowcase) },
+      { key: 'rag', stage: '4. Consultas Conocimiento (RAG)', count: totals.stageRag, pct: pct(totals.stageRag) },
+      { key: 'action', stage: '5. Acción (Pedido / Cita / Lead)', count: totals.stageAction, pct: pct(totals.stageAction) },
+      { key: 'completed', stage: '6. Conversión confirmada', count: totals.stageCompleted, pct: pct(totals.stageCompleted) },
+      { key: 'handoff', stage: 'Escalado a asesor humano', count: totals.stageHandoff, pct: pct(totals.stageHandoff) }
+    ];
+
+    const totalNodeHits = Math.max(totals.turns, 1);
+    const nodes = Array.from(nodeMap.values())
+      .sort((a, b) => b.hits - a.hits)
+      .map((n) => ({
+        ...n,
+        pct: Math.min(100, Math.round((n.hits / totalNodeHits) * 100))
+      }));
+
+    const daily = Array.from(dailyMap.values()).sort((a, b) => a.day.localeCompare(b.day));
+    const conversionRatePct =
+      totals.uniqueSessions > 0
+        ? Math.min(100, Math.round((totals.stageCompleted / totals.uniqueSessions) * 1000) / 10)
+        : 0;
+
+    return {
+      success: true,
+      botId: cleanBot,
+      from: fromDay,
+      to: toDay,
+      totals: {
+        uniqueSessions: totals.uniqueSessions,
+        turns: totals.turns,
+        channelWhatsapp: totals.channelWhatsapp,
+        channelWeb: totals.channelWeb,
+        completedConversions: totals.stageCompleted,
+        conversionRatePct
+      },
+      funnel,
+      nodes,
+      daily
+    };
+  }
 }
 
 module.exports = AnalyticsService;

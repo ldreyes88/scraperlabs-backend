@@ -244,6 +244,7 @@ app.post('/api/bots/:botId/train', verifyAuth, resolveTenant, botsHandler.trainB
 app.get('/api/bots/:botId/flow', verifyAuth, resolveTenant, botsHandler.getBotFlow);
 app.put('/api/bots/:botId/flow', verifyAuth, resolveTenant, botsHandler.updateBotFlow);
 app.post('/api/bots/:botId/flow/publish', verifyAuth, resolveTenant, botsHandler.publishBotFlow);
+app.post('/api/bots/:botId/flow/clone', verifyAuth, resolveTenant, botsHandler.cloneBotFlow);
 app.post('/api/bots/:botId/flow/reset', verifyAuth, resolveTenant, botsHandler.resetBotFlow);
 
 // 📱 WhatsApp Cloud API — Provisioning WABA y Perfil de Negocio
@@ -301,6 +302,7 @@ app.post('/api/analytics/track', analyticsHandler.trackEvent);
 app.get('/api/analytics/dashboard', verifyAuth, analyticsHandler.getDashboardSummary);
 app.get('/api/analytics/summary', verifyAuth, analyticsHandler.getDailySummary);
 app.get('/api/analytics/growth', verifyAuth, analyticsHandler.getGrowth);
+app.get('/api/analytics/bot-flow', verifyAuth, resolveTenant, analyticsHandler.getBotFlowAnalytics);
 
 // Error handler
 app.use(errorHandler);

@@ -157,6 +157,17 @@ class AgentOrchestratorService {
       message
     });
 
+    // Telemetría de embudo conversacional también en bots con flujo clásico (sin bot.flow activo)
+    const AnalyticsService = require('./AnalyticsService');
+    AnalyticsService.trackBotFlowTurn({
+      botId: botConfig.botId,
+      sessionId: currentSessionId,
+      channel,
+      trace: [],
+      action: action || '',
+      intent: effectiveIntent || triageResult.intent || ''
+    }).catch(() => {});
+
     return {
       sessionId: currentSessionId,
       botId: botConfig.botId,

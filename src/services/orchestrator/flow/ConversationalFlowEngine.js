@@ -270,6 +270,19 @@ class ConversationalFlowEngine {
       flowTrace: trace
     };
 
+    // Registrar telemetría de embudo por nodo en ScraperLab-Analytics (omitir en modo borrador)
+    if (!useDraft) {
+      const AnalyticsService = require('../../AnalyticsService');
+      AnalyticsService.trackBotFlowTurn({
+        botId,
+        sessionId,
+        channel,
+        trace,
+        action: response.action,
+        intent: response.intent
+      }).catch(() => {});
+    }
+
     return response;
   }
 }

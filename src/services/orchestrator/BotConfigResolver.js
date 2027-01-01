@@ -111,6 +111,17 @@ class BotConfigResolver {
       template.whatsappFormatHint ||
       '';
 
+    let effectiveFlow = normalizedBot.flow || null;
+    if ((!effectiveFlow || !effectiveFlow.enabled) && normalizedBot.flowRef && normalizedBot.flowRef !== normalizedBot.botId) {
+      const refBot = await BotRepository.getById(normalizedBot.flowRef).catch(() => null);
+      if (refBot?.flow && Array.isArray(refBot.flow.nodes) && refBot.flow.nodes.length > 0) {
+        effectiveFlow = {
+          ...refBot.flow,
+          inheritedFrom: normalizedBot.flowRef
+        };
+      }
+    }
+
     return {
       bot: normalizedBot,
       botId: normalizedBot.botId || normalizedBotId,
@@ -118,7 +129,8 @@ class BotConfigResolver {
       template,
       aiConfig,
       commerceProfile,
-      flow: normalizedBot.flow || null,
+      flow: effectiveFlow,
+      flowRef: normalizedBot.flowRef || null,
       draftFlow: normalizedBot.draftFlow || null,
       restrictedReply,
       whatsappSupportPhone,
